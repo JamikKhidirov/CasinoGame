@@ -8,7 +8,9 @@
 .venv
 venv
 __pycache__
+**/__pycache__
 *.py[cod]
+**/*.py[cod]
 *.egg-info
 
 # Секреты и локальная конфигурация (в образ не попадают!)
@@ -25,7 +27,10 @@ tests/
 
 # Node.js
 node_modules
+**/node_modules
 npm-debug.log
+# Локальная сборка фронта — в контейнере собирается заново
+casino/webapp/dist
 
 # Докер-файлы, документация и ассеты внутри образа не нужны
 Dockerfile
