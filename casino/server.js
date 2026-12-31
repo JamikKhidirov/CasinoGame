@@ -30,6 +30,8 @@ function intEnv(name, fallback) {
 }
 
 const PORT = intEnv("PORT", 3000);
+// Слушаем все интерфейсы, чтобы сайт был доступен снаружи (0.0.0.0).
+const HOST = (process.env.HOST || "0.0.0.0").trim() || "0.0.0.0";
 const DB_PATH = process.env.DB_PATH
   ? (path.isAbsolute(process.env.DB_PATH)
       ? process.env.DB_PATH
@@ -2828,8 +2830,8 @@ setInterval(async () => {
 async function boot() {
   await initDb();
   await loadRooms();
-  server.listen(PORT, () => {
-    console.log(`🎰 Casino web server: http://localhost:${PORT}`);
+  server.listen(PORT, HOST, () => {
+    console.log(`🎰 Casino web server: http://${HOST}:${PORT}`);
     console.log(`💾 SQLite: ${DB_PATH}`);
     console.log(`🛠  Admin:  http://localhost:${PORT}/admin`);
     if (USING_FALLBACK_PASSWORD) {
