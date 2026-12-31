@@ -186,7 +186,66 @@ ADMIN_PASSWORD=change_me
 
 ---
 
-## 🐳 Команды Docker
+## 🐳 Запуск в Docker
+
+### Вариант 1. Через docker compose (рекомендуется)
+
+```bash
+# 1. Клонировать репозиторий и перейти в него
+git clone https://github.com/JamikKhidirov/CasinoGame.git
+cd CasinoGame
+
+# 2. Создать .env из шаблона и заполнить BOT_TOKEN, ADMIN_IDS, ADMIN_PASSWORD
+cp .env.example .env
+
+# 3. Собрать образ и запустить контейнер в фоне
+docker compose up -d --build
+
+# 4. Проверить, что всё поднялось
+docker compose ps
+curl http://localhost:3000/health
+```
+
+Сайт и админка откроются по адресам `http://localhost:3000` и
+`http://localhost:3000/admin`. Порт `3000` проброшен на все интерфейсы
+(`0.0.0.0:3000`), поэтому сайт доступен и с других устройств в сети по IP
+компьютера. База хранится в томе `casino_game_data` (`/app/data/casino.db`)
+и переживает пересоздание контейнера.
+
+### Вариант 2. Через docker build и docker run (без compose)
+
+```bash
+# 1. Собрать образ
+docker build -t casino-game:latest .
+
+# 2. Запустить контейнер
+docker run -d \
+  --name casino-game \
+  --env-file .env \
+  -p 0.0.0.0:3000:3000 \
+  -v casino_game_data:/app/data \
+  --restart unless-stopped \
+  casino-game:latest
+
+# 3. Проверить статус, логи и health
+docker ps --filter name=casino-game
+docker logs -f casino-game
+curl http://localhost:3000/health
+```
+
+Что делают параметры:
+
+| Параметр | Зачем |
+|----------|-------|
+| `--env-file .env` | передаёт в контейнер `BOT_TOKEN`, `ADMIN_IDS`, `ADMIN_PASSWORD` и остальные настройки |
+| `-p 0.0.0.0:3000:3000` | публикует порт `3000` на всех сетевых интерфейсах (доступ извне) |
+| `-v casino_game_data:/app/data` | постоянный том для SQLite — база не теряется при перезапуске |
+| `--restart unless-stopped` | контейнер сам поднимается после падения или перезагрузки Docker |
+
+Внутри контейнера сервер слушает `HOST=0.0.0.0` и `PORT=3000`
+(значения уже заданы в `Dockerfile` и `.env.example`).
+
+### Полезные команды
 
 | Команда | Что делает |
 |---------|------------|
@@ -197,12 +256,25 @@ ADMIN_PASSWORD=change_me
 | `docker compose down` | остановить, данные сохранить |
 | `docker compose down -v` | остановить и **удалить базу** |
 | `docker compose build --no-cache` | полная пересборка образа |
+| `docker restart casino-game` | перезапустить контейнер, запущенный через `docker run` |
+| `docker stop casino-game && docker rm casino-game` | остановить и удалить контейнер (том с базой остаётся) |
 
 Обновление после `git pull`:
 
 ```bash
 git pull
 docker compose up -d --build
+```
+
+Для варианта с `docker run` после `git pull` пересоберите образ и пересоздайте
+контейнер:
+
+```bash
+git pull
+docker build -t casino-game:latest .
+docker stop casino-game && docker rm casino-game
+docker run -d --name casino-game --env-file .env -p 0.0.0.0:3000:3000 \
+  -v casino_game_data:/app/data --restart unless-stopped casino-game:latest
 ```
 
 ---

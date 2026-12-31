@@ -134,6 +134,36 @@ docker compose up -d --build
 </details>
 
 <details>
+<summary>🐳 Запуск контейнера без docker compose (docker build + docker run)</summary>
+
+```bash
+# собрать образ
+docker build -t casino-game:latest .
+
+# запустить контейнер (порт 3000 доступен на всех интерфейсах)
+docker run -d \
+  --name casino-game \
+  --env-file .env \
+  -p 0.0.0.0:3000:3000 \
+  -v casino_game_data:/app/data \
+  --restart unless-stopped \
+  casino-game:latest
+
+# проверить
+docker ps --filter name=casino-game
+docker logs -f casino-game
+curl http://localhost:3000/health
+```
+
+Внутри контейнера сервер слушает `0.0.0.0:3000` (`HOST` и `PORT` уже заданы
+в `Dockerfile`). Том `casino_game_data` хранит SQLite-базу между перезапусками.
+Перезапуск: `docker restart casino-game`, остановка: `docker stop casino-game`.
+
+Подробнее — [DEPLOY.md → 🐳 Запуск в Docker](DEPLOY.md#-запуск-в-docker).
+
+</details>
+
+<details>
 <summary>☁️ Запуск в Amvera Cloud</summary>
 
 В корне уже есть `amvera.yml` — Amvera собирает проект по `Dockerfile` (docker-compose там не поддерживается).
