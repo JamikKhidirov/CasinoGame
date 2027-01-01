@@ -43,6 +43,15 @@ export default function App() {
                 </Suspense>
               )}
             />
+            {/* Прямая ссылка-приглашение: /join/CODE — сразу входит в комнату */}
+            <Route
+              path="join/:code"
+              element={(
+                <Suspense fallback={<PageLoader />}>
+                  <GamePage />
+                </Suspense>
+              )}
+            />
             <Route
               path="stats"
               element={(

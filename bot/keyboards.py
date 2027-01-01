@@ -1,6 +1,7 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, KeyboardButton, ReplyKeyboardMarkup
 
 from services.games import GAMES
+from utils import site_url
 
 # Тексты кнопок главного меню (держать в одном месте, чтобы не разъезжались с хендлерами)
 BTN_CREATE = "🎮 Создать комнату"
@@ -61,13 +62,19 @@ def cancel_kb() -> InlineKeyboardMarkup:
     )
 
 
-def room_kb(room_id: str) -> InlineKeyboardMarkup:
-    return InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="🎮 Присоединиться", callback_data=f"room:join:{room_id}")],
-            [InlineKeyboardButton(text="❌ Отменить", callback_data=f"room:cancel:{room_id}")],
-        ]
-    )
+def empty_kb() -> InlineKeyboardMarkup:
+    """Пустая клавиатура — используется, чтобы убрать старые кнопки при правке сообщения."""
+    return InlineKeyboardMarkup(inline_keyboard=[])
+
+
+def room_kb(room_id: str, invite_url: str | None = None) -> InlineKeyboardMarkup:
+    rows = [
+        [InlineKeyboardButton(text="🎮 Присоединиться", callback_data=f"room:join:{room_id}")],
+    ]
+    if invite_url:
+        rows.append([InlineKeyboardButton(text="🌐 Открыть на сайте", url=invite_url)])
+    rows.append([InlineKeyboardButton(text="❌ Отменить комнату", callback_data=f"room:cancel:{room_id}")])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
 def throw_kb(room) -> InlineKeyboardMarkup:
@@ -88,6 +95,20 @@ def throw_kb(room) -> InlineKeyboardMarkup:
             [InlineKeyboardButton(text="🏳️ Сдаться", callback_data=f"game:fold:{room.room_id}")],
         ]
     )
+
+
+def result_kb(room) -> InlineKeyboardMarkup:
+    """Кнопки под итогом игры: быстрый реванш и переход на сайт."""
+    flag = "p" if room.points else "b"
+    again = InlineKeyboardButton(
+        text="🔄 Играть ещё",
+        callback_data=f"room:again:{flag}:{room.game_key}:{room.bet}",
+    )
+    site = site_url("/")
+    row = [again]
+    if site:
+        row.append(InlineKeyboardButton(text="🌐 Открыть сайт", url=site))
+    return InlineKeyboardMarkup(inline_keyboard=[row])
 
 
 def admin_kb() -> InlineKeyboardMarkup:

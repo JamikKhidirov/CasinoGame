@@ -270,3 +270,21 @@ export function guestIdentity() {
 export function saveGuestName(name) {
   try { localStorage.setItem("casino_player_name", name); } catch { /* ignore */ }
 }
+
+/** Достаёт код комнаты из ссылки-приглашения или введённого текста.
+ *  Понимает: "A1B2C3", "/join/A1B2C3", "/game?room=A1B2C3", полный URL. */
+export function parseRoomCode(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  const fromJoin = value.match(/\/join\/([A-Za-z0-9_-]+)/i);
+  if (fromJoin) return fromJoin[1].toUpperCase();
+  const fromQuery = value.match(/[?&]room=([A-Za-z0-9_-]+)/i);
+  if (fromQuery) return fromQuery[1].toUpperCase();
+  const plain = value.match(/^[A-Za-z0-9_-]{4,12}$/);
+  if (plain) return value.toUpperCase();
+  // На случай ссылки с кодом в конце пути
+  const tail = value.split("?")[0].split("/").filter(Boolean).pop() || "";
+  if (/^[A-Za-z0-9_-]{4,12}$/.test(tail)) return tail.toUpperCase();
+  return value.replace(/[^A-Za-z0-9_-]/g, "").toUpperCase().slice(0, 12);
+}
+

@@ -9,6 +9,7 @@ import {
   STATUS,
   fmt,
   guestIdentity,
+  parseRoomCode,
   playerName,
   playersLabel,
   saveGuestName,
@@ -21,28 +22,29 @@ const GAME_ENTRIES = Object.entries(GAMES);
 function RoomCard({ room, onJoin }) {
   const info = GAMES[room.gameType] || GAMES.blackjack;
   return (
-    <button type="button" className="room-card" onClick={() => onJoin(room.id)}>
-      <div className="room-head">
-        <strong>
-          {info.icon} {info.title}
-        </strong>
-        <span className={`badge ${room.status}`}>{STATUS[room.status] || room.status}</span>
-      </div>
-      <div className="room-meta">
-        <span>💰 {fmt(room.bet)}</span>
-        <span>
-          👥 {room.players.length}/{room.maxPlayers}
+    <button type="button" className="room-card room-card-v2" onClick={() => onJoin(room.id)}>
+      <span className={`room-card-icon game-${room.gameType}`}>{info.icon}</span>
+      <span className="room-card-body">
+        <span className="room-head">
+          <strong>{info.title}</strong>
+          <span className={`badge ${room.status}`}>{STATUS[room.status] || room.status}</span>
         </span>
-        <span className="room-join-hint">Войти →</span>
-      </div>
-      <div className="room-players">
-        {room.players.map((player) => (
-          <span key={player.id} className="player-tag">
-            {player.isBot ? "🤖 " : ""}
-            {player.name}
+        <span className="room-meta">
+          <span>💰 {fmt(room.bet)}</span>
+          <span>
+            👥 {room.players.length}/{room.maxPlayers}
           </span>
-        ))}
-      </div>
+        </span>
+        <span className="room-players">
+          {room.players.map((player) => (
+            <span key={player.id} className="player-tag">
+              {player.isBot ? "🤖 " : ""}
+              {player.name}
+            </span>
+          ))}
+        </span>
+      </span>
+      <span className="room-join-cta">Войти →</span>
     </button>
   );
 }
@@ -73,7 +75,7 @@ function AccountCard() {
 
   if (user) {
     return (
-      <section className="card account-card" id="account">
+      <section className="card account-card account-card-v2" id="account">
         <div className="section-title">
           <h2>🔐 Ваш аккаунт</h2>
           <span className="badge approved">привязан</span>
@@ -108,9 +110,9 @@ function AccountCard() {
   }
 
   return (
-    <section className="card account-card" id="account">
+    <section className="card account-card account-card-v2" id="account">
       <div className="section-title">
-        <h2>🔐 Вход по ID из Telegram</h2>
+        <h2>🔐 Вход по коду из Telegram</h2>
       </div>
       <ol className="steps">
         <li>
@@ -175,6 +177,14 @@ export default function HomePage() {
     });
   }, [maxAllowedPlayers]);
 
+  // Старые ссылки вида /?room=CODE тоже ведут в комнату.
+  useEffect(() => {
+    const roomParam = new URLSearchParams(location.search).get("room");
+    if (!roomParam) return;
+    const code = parseRoomCode(roomParam);
+    if (code) navigate(`/join/${encodeURIComponent(code)}`, { replace: true });
+  }, [location.search, navigate]);
+
   // Переход по ссылке «Войти» с другой страницы: /#account
   useEffect(() => {
     if (location.hash !== "#account") return;
@@ -202,7 +212,7 @@ export default function HomePage() {
 
   useEffect(() => {
     const socket = getSocket();
-    const onJoined = (data) => navigate(`/game?room=${encodeURIComponent(data.roomId)}`);
+    const onJoined = (data) => navigate(`/join/${encodeURIComponent(data.roomId)}`);
     const onError = (data) => {
       pendingRef.current = null;
       if (connectTimerRef.current) clearTimeout(connectTimerRef.current);
@@ -282,12 +292,13 @@ export default function HomePage() {
     });
   };
 
-  const joinRoom = (roomId) => {
-    const id = String(roomId || "").trim().toUpperCase();
+  const joinRoom = (value = joinCode) => {
+    const id = parseRoomCode(value);
     if (!id) {
-      notify("Введите код комнаты", "error");
+      notify("Введите код комнаты или вставьте ссылку-приглашение", "error");
       return;
     }
+    setJoinCode(id);
     runWhenConnected((socket) => {
       socket.emit("join", {
         sessionToken: token || undefined,
@@ -298,27 +309,72 @@ export default function HomePage() {
     });
   };
 
+  const onJoinInputPaste = (event) => {
+    const text = event.clipboardData?.getData("text") || "";
+    if (!/\/|room=/.test(text)) return;
+    const id = parseRoomCode(text);
+    if (!id) return;
+    event.preventDefault();
+    setJoinCode(id);
+    notify(`Код комнаты распознан: ${id} ✨`, "success");
+  };
+
   const openRooms = rooms.filter((room) => room.status !== "finished");
 
   return (
     <div className="stack home-stack">
-      <section className="hero home-hero">
-        <span className="eyebrow">🎮 Онлайн-игры с друзьями на виртуальные монеты</span>
-        <h1>
-          Играй с друзьями
-          <br />
-          <span className="gradient-text">в реальном времени</span>
-        </h1>
-        <p className="muted">
-          {user ? `Вы вошли как ${playerName(user)}` : "Войдите по коду из Telegram, чтобы играть со своим балансом"}{" "}
-          · {fmt(user?.balance)} 💳
-        </p>
-        <div className="hero-chips">
-          <span className="hero-chip">🎯 {GAME_ENTRIES.length} игр</span>
-          <span className="hero-chip">👥 2–6 игроков</span>
-          <span className="hero-chip">⚡ Без установки</span>
-          <span className="hero-chip">🤖 Игра с ботами</span>
+      <section className="hero home-hero home-hero-v2">
+        <div className="hero-copy">
+          <span className="eyebrow">🎮 Онлайн-игры с друзьями на виртуальные монеты</span>
+          <h1>
+            Играй с друзьями
+            <br />
+            <span className="gradient-text">в реальном времени</span>
+          </h1>
+          <p className="muted hero-subtitle">
+            {user ? `Вы вошли как ${playerName(user)}` : "Войдите по коду из Telegram, чтобы играть со своим балансом"}{" "}
+            · {fmt(user?.balance)} 💳
+          </p>
+          <div className="hero-chips">
+            <span className="hero-chip">🎯 {GAME_ENTRIES.length} игр</span>
+            <span className="hero-chip">👥 2–6 игроков</span>
+            <span className="hero-chip">⚡ Без установки</span>
+            <span className="hero-chip">🤖 Игра с ботами</span>
+          </div>
         </div>
+
+        <form
+          className="quick-join-card"
+          onSubmit={(event) => {
+            event.preventDefault();
+            joinRoom();
+          }}
+        >
+          <div className="quick-join-head">
+            <span className="quick-join-icon">🔗</span>
+            <div>
+              <strong>Войти в комнату</strong>
+              <span className="muted small">по коду или ссылке-приглашению</span>
+            </div>
+          </div>
+          <div className="quick-join-row">
+            <input
+              className="input quick-join-input"
+              value={joinCode}
+              onChange={(event) => setJoinCode(event.target.value.toUpperCase())}
+              onPaste={onJoinInputPaste}
+              placeholder="Код или ссылка…"
+              maxLength={120}
+              aria-label="Код комнаты или ссылка-приглашение"
+            />
+            <button type="submit" className="btn btn-primary" disabled={busy}>
+              {busy ? <span className="spinner" /> : "Войти →"}
+            </button>
+          </div>
+          <p className="muted small quick-join-hint">
+            Вставьте ссылку целиком или введите 6-символьный код — сразу окажетесь за столом.
+          </p>
+        </form>
       </section>
 
       <div className="home-layout">
@@ -365,7 +421,7 @@ export default function HomePage() {
               ))}
             </div>
 
-            <div className="selected-game-box">
+            <div className="selected-game-box selected-game-box-v2">
               <div className="selected-game-head">
                 <span className={`selected-game-icon game-${selectedGame}`}>{game.icon}</span>
                 <div>
@@ -440,7 +496,7 @@ export default function HomePage() {
             </p>
           </section>
 
-          <section className="card">
+          <section className="card rooms-card">
             <div className="section-title">
               <h2>🔥 Активные комнаты</h2>
               <button type="button" className="btn btn-ghost btn-small" onClick={loadRooms} disabled={roomsLoading}>
@@ -456,7 +512,7 @@ export default function HomePage() {
             ) : (
               <div className="empty-state">
                 <span className="empty-icon">🃏</span>
-                <p className="muted">Комнат пока нет — создайте свою и позовите друзей.</p>
+                <p className="muted">Комнат пока нет — создайте свою и позовите друзей по ссылке.</p>
               </div>
             )}
           </section>
@@ -465,33 +521,6 @@ export default function HomePage() {
         <aside className="home-side">
           <AccountCard />
 
-          <section className="card">
-            <div className="section-title">
-              <h2>⚡ Быстрый вход</h2>
-            </div>
-            <form
-              className="row-form"
-              onSubmit={(event) => {
-                event.preventDefault();
-                joinRoom(joinCode);
-              }}
-            >
-              <input
-                className="input code-input"
-                value={joinCode}
-                onChange={(event) => setJoinCode(event.target.value.toUpperCase())}
-                placeholder="Код комнаты, например A1B2C3"
-                maxLength={6}
-              />
-              <button type="submit" className="btn btn-primary" disabled={busy}>
-                Войти
-              </button>
-            </form>
-            <p className="muted small">
-              Попросите друга прислать код или ссылку на комнату — и играйте вместе.
-            </p>
-          </section>
-
           <section className="quick-links">
             <Link to="/stats" className="quick-link">
               📊 <span>Топы и статистика</span>
@@ -499,6 +528,26 @@ export default function HomePage() {
             <Link to="/donate" className="quick-link">
               💳 <span>Пополнить баланс</span>
             </Link>
+          </section>
+
+          <section className="card howto-card">
+            <div className="section-title">
+              <h2>🚀 Как начать</h2>
+            </div>
+            <ol className="howto-list">
+              <li>
+                <span className="howto-step">1</span>
+                <span>Выберите игру и создайте комнату.</span>
+              </li>
+              <li>
+                <span className="howto-step">2</span>
+                <span>Отправьте другу ссылку-приглашение — он сразу окажется в лобби.</span>
+              </li>
+              <li>
+                <span className="howto-step">3</span>
+                <span>Нажмите «Начать игру» и делайте ходы по очереди.</span>
+              </li>
+            </ol>
           </section>
         </aside>
       </div>

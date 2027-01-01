@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 
 import { useApp } from "../context/AppContext.jsx";
 import {
@@ -700,8 +700,9 @@ function DurakBoard({ room, me, isMyTurn, actionBusy, act, notify }) {
 export default function GamePage() {
   const { token, user, notify, refresh } = useApp();
   const navigate = useNavigate();
+  const { code } = useParams();
   const [params] = useSearchParams();
-  const roomIdParam = (params.get("room") || "").toUpperCase();
+  const roomIdParam = (code || params.get("room") || "").trim().toUpperCase();
   const guest = useMemo(() => guestIdentity(), []);
   const name = useMemo(
     () => params.get("name") || (user ? playerName(user) : guest.name),
@@ -844,33 +845,74 @@ export default function GamePage() {
     navigate("/");
   };
 
+  const inviteUrl = (id) => `${window.location.origin}/join/${encodeURIComponent(id || roomIdParam)}`;
+
   const copyLink = async () => {
-    const link = `${window.location.origin}/game?room=${encodeURIComponent(room?.id || roomIdParam)}`;
+    const link = inviteUrl(room?.id);
     try {
       await navigator.clipboard.writeText(link);
-      notify("Ссылка на комнату скопирована", "success");
+      notify("Ссылка на комнату скопирована 📋", "success");
+      return true;
     } catch {
       notify(`Код комнаты: ${room?.id || roomIdParam}`, "info");
+      return false;
     }
+  };
+
+  const shareLink = async () => {
+    const id = room?.id || roomIdParam;
+    const link = inviteUrl(id);
+    const info = GAMES[room?.gameType] || GAMES.blackjack;
+    const text = `Играем в «${info.title}»! Комната ${id} — присоединяйся:`;
+    if (navigator.share) {
+      try {
+        await navigator.share({ title: `CasinoGame · комната ${id}`, text, url: link });
+        return;
+      } catch (err) {
+        if (err?.name === "AbortError") return;
+      }
+    }
+    await copyLink();
   };
 
   if (fatal) {
     return (
-      <div className="card center-card">
-        <h2>Не удалось войти</h2>
+      <div className="card center-card join-error-card">
+        <span className="hero-emoji join-error-emoji">🚪</span>
+        <h2>Не удалось войти в комнату</h2>
+        {roomIdParam ? (
+          <p className="muted small">
+            Комната <code className="mono">{roomIdParam}</code> недоступна
+          </p>
+        ) : null}
         <p className="muted">{fatal}</p>
-        <Link to="/" className="btn btn-primary">
-          На главную
-        </Link>
+        <div className="actions-row">
+          <button type="button" className="btn btn-primary" onClick={() => navigate(0)}>
+            🔄 Попробовать снова
+          </button>
+          <Link to="/" className="btn btn-ghost">
+            🏠 На главную
+          </Link>
+        </div>
+        <p className="muted small">
+          Возможно, ссылка устарела — попросите друга создать новую комнату или откройте
+          активные комнаты на главной.
+        </p>
       </div>
     );
   }
 
   if (!room) {
     return (
-      <div className="card center-card">
+      <div className="card center-card join-loading-card">
         <span className="spinner big" />
-        <p className="muted">Подключаемся к комнате…</p>
+        <h2>Входим в комнату…</h2>
+        {roomIdParam ? (
+          <p className="join-loading-code">
+            Код комнаты: <code className="mono">{roomIdParam}</code>
+          </p>
+        ) : null}
+        <p className="muted small">Подключаемся к столу, это займёт пару секунд</p>
       </div>
     );
   }
@@ -921,10 +963,56 @@ export default function GamePage() {
             <span className="chip">🃏 {playersLabel(info)}</span>
           </div>
 
-          <button type="button" className="room-code room-code-btn" onClick={copyLink} title="Скопировать ссылку">
-            {room.id}
-          </button>
-          <span className="muted small">Нажмите на код, чтобы скопировать ссылку-приглашение</span>
+          <div className="invite-box">
+            <div className="invite-head">
+              <span className="invite-label">Код комнаты</span>
+              <button
+                type="button"
+                className="room-code room-code-btn"
+                onClick={copyLink}
+                title="Скопировать код"
+              >
+                {room.id}
+              </button>
+            </div>
+            <div className="invite-link-row">
+              <input
+                className="input invite-link-input"
+                readOnly
+                value={inviteUrl(room.id)}
+                onFocus={(event) => event.target.select()}
+                aria-label="Ссылка-приглашение"
+              />
+              <button type="button" className="btn btn-primary btn-small" onClick={copyLink}>
+                📋 Копировать
+              </button>
+            </div>
+            <div className="invite-actions">
+              <button type="button" className="btn btn-secondary btn-small" onClick={shareLink}>
+                📤 Поделиться
+              </button>
+              <a
+                className="btn btn-ghost btn-small"
+                href={`https://t.me/share/url?url=${encodeURIComponent(inviteUrl(room.id))}&text=${encodeURIComponent(`Играем в «${info.title}»! Присоединяйся к комнате ${room.id}:`)}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                ✈️ Telegram
+              </a>
+              <a
+                className="btn btn-ghost btn-small"
+                href={`https://wa.me/?text=${encodeURIComponent(`Играем в «${info.title}»! Присоединяйся: ${inviteUrl(room.id)}`)}`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                💬 WhatsApp
+              </a>
+            </div>
+            <p className="muted small invite-hint">
+              Друг откроет ссылку — и сразу попадёт в эту комнату. Или пусть введёт код{" "}
+              <code className="mono">{room.id}</code> на главной.
+            </p>
+          </div>
 
           <div className="lobby-slots">
             {Array.from({ length: room.maxPlayers }, (_, index) => {

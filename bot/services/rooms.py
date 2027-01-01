@@ -1,11 +1,18 @@
 """Менеджер комнат и игровой цикл.
 
 Жизненный цикл комнаты:
-  1) Создатель ставит ставку, появляется сообщение-комната (15 сек на вступление).
-  2) Второй игрок вступает (кнопкой или ответом на сообщение) -> игра начинается.
-  3) Игроки ходят по очереди. Если игрок не ходит 30 сек — бот делает ход за него.
+  1) Создатель ставит ставку, появляется карточка комнаты (JOIN_TIMEOUT сек на вступление).
+  2) Второй игрок вступает (кнопкой, ответом или по ссылке на сайт) -> игра начинается.
+  3) Игроки ходят по очереди. Если игрок не ходит MOVE_TIMEOUT сек — бот делает ход за него.
   4) Результат: у кого больше — тот забирает банк (ставка*2 минус комиссия).
-  5) Если за 15 сек никто не вступил — комната удаляется, ставка возвращается.
+  5) Если за JOIN_TIMEOUT никто не вступил — комната закрывается, ставка возвращается.
+
+Сообщения в чате всегда аккуратные:
+  * во время игры есть одно редактируемое сообщение-карточка (статус, ходы, счёт);
+  * анимация кубика удаляется сразу после раскрытия результата;
+  * временные сообщения и броски игроков подчищаются;
+  * после финала карточка превращается в красивый итог с кнопкой «Играть ещё»
+    и удаляется через RESULT_MSG_TTL секунд.
 
 Специальный режим «игра с ботом» (vs_bot) — второй игрок это бот (BOT_ID),
 после хода человека бот ходит сам через короткую паузу. Такие игры ведутся
@@ -28,9 +35,9 @@ from database import (
     pay_referral_bonus,
     record_game,
 )
-from keyboards import room_kb, throw_kb
+from keyboards import empty_kb, result_kb, room_kb, throw_kb
 from services.games import GAMES
-from utils import esc, fmt
+from utils import esc, fmt, site_url
 
 logger = logging.getLogger(__name__)
 
@@ -48,13 +55,14 @@ class Room:
         self.creator_id = creator_id
         self.creator_name = creator_name
         self.message_id: int | None = None      # сообщение-комната (ожидание)
-        self.started_msg_id: int | None = None  # сообщение-игра
-        self.bot_msgs: list[int] = []           # все сообщения бота во время игры (для удаления)
-        self.extra_msgs: list[int] = []         # чужие сообщения (кубик игрока) — пробуем удалить
+        self.started_msg_id: int | None = None  # сообщение-игра (редактируется всю партию)
+        self.bot_msgs: list[int] = []           # сообщения бота (для аккуратной очистки)
+        self.extra_msgs: list[int] = []         # сообщения игроков (кубик/эмодзи) — пробуем удалить
         self.players: list[int] = [creator_id]
         self.names: dict[int, str] = {creator_id: creator_name}
         self.status = "waiting"                 # waiting -> playing -> finished
         self.moves: dict[int, object] = {}
+        self.auto_flags: dict[int, bool] = {}   # кто ходил авто-ходом (для пометки 🤖)
         self.turn: int | None = None
         self.winner_id: int | None = None
         self.vs_bot = False
@@ -146,20 +154,32 @@ class RoomManager:
             if self.active.get(uid) == room.room_id:
                 self.active.pop(uid, None)
 
-    def _schedule_result_delete(self, chat_id: int, message_ids: list[int] | None) -> None:
-        """Удаляет все сообщения игры после паузы, не блокируя игроков."""
+    def _schedule_result_delete(self, chat_id: int, message_ids: list[int] | None,
+                                delay: float | None = None) -> None:
+        """Удаляет итоговое сообщение после паузы, не блокируя игроков."""
         if not message_ids:
             return
+        ttl = getattr(config, "RESULT_MSG_TTL", 15) if delay is None else delay
+        try:
+            ttl = float(ttl)
+        except (TypeError, ValueError):
+            ttl = 15.0
+        ttl = max(0.0, ttl)
 
         async def _task():
             try:
-                await asyncio.sleep(config.RESULT_MSG_TTL)
+                await asyncio.sleep(ttl)
                 for mid in message_ids:
                     await self.safe_delete(chat_id, mid)
             except asyncio.CancelledError:
                 pass
 
-        asyncio.create_task(_task())
+        try:
+            asyncio.create_task(_task())
+        except RuntimeError:
+            # Нет запущенного event loop (например, в синхронном тесте) —
+            # сообщение просто останется, это безопаснее ошибки.
+            pass
 
     def _track(self, room: Room, message_id: int | None) -> None:
         if message_id:
@@ -197,16 +217,23 @@ class RoomManager:
 
     async def send_room_message(self, room: Room) -> None:
         g = GAMES[room.game_key]
-        cur = "⭐" if room.points else "💵"
+        cur = "⭐" if room.points else "💰"
         text = (
-            f"🎮 <b>Комната создана!</b>\n"
-            f"<blockquote>🎲 {g['emoji']} {g['name']} · Ставка: {room.bet_str()} {cur}</blockquote>\n"
-            f"Владелец: <b>@{esc(room.creator_name)}</b>\n\n"
-            f"⏳ Ожидание соперника: <b>{config.JOIN_TIMEOUT} сек.</b>\n"
-            f"Нажмите «🎮 Присоединиться» или <b>ответьте на это сообщение</b> "
-            f"(можно с суммой ставки), чтобы вступить в игру."
+            f"🎮 <b>Комната создана</b>\n"
+            f"<blockquote>"
+            f"{g['emoji']} <b>{g['name']}</b>\n"
+            f"💵 Ставка: <b>{room.bet_str()}</b> {cur}\n"
+            f"👤 Создатель: <b>@{esc(room.creator_name)}</b>\n"
+            f"🆔 Код: <code>{room.room_id}</code>"
+            f"</blockquote>\n\n"
+            f"⏳ Ждём соперника: <b>{config.JOIN_TIMEOUT} сек.</b>\n"
+            f"<i>Нажмите «🎮 Присоединиться» или ответьте на это сообщение, "
+            f"чтобы вступить в игру. Можно присоединиться и на сайте — по кнопке ниже.</i>"
         )
-        msg = await self.bot.send_message(room.chat_id, text, reply_markup=room_kb(room.room_id))
+        invite_url = site_url(f"/join/{room.room_id}") or None
+        msg = await self.bot.send_message(
+            room.chat_id, text, reply_markup=room_kb(room.room_id, invite_url)
+        )
         room.message_id = msg.message_id
         room.join_task = asyncio.create_task(self.join_timeout(room))
 
@@ -215,7 +242,7 @@ class RoomManager:
             await asyncio.sleep(config.JOIN_TIMEOUT)
             current = self.rooms.get(room.room_id)
             if current and current.status == "waiting":
-                await self.close_room(current, "Никто не присоединился — комната удалена.")
+                await self.close_room(current, "Никто не присоединился — комната закрыта, ставка возвращена.")
         except asyncio.CancelledError:
             pass
 
@@ -274,39 +301,88 @@ class RoomManager:
     # ---------- игровой цикл ----------
 
     async def start_game(self, room: Room) -> None:
-        g = GAMES[room.game_key]
-        await self.delete_room_message(room)
+        room.moves = {}
+        room.auto_flags = {}
+        room.winner_id = None
         text = self.game_status_text(room)
-        msg = await self.bot.send_message(room.chat_id, text, reply_markup=throw_kb(room))
-        room.started_msg_id = msg.message_id
-        self._track(room, msg.message_id)
+        kb = throw_kb(room)
+        # Карточку комнаты превращаем в карточку игры на месте — без лишнего
+        # удаления и нового сообщения. Если отредактировать не вышло, просто
+        # отправляем новую карточку, а старую убираем.
+        old_mid = room.message_id
+        room.message_id = None
+        if old_mid:
+            try:
+                await self.bot.edit_message_text(text, room.chat_id, old_mid, reply_markup=kb)
+                room.started_msg_id = old_mid
+                self._track(room, old_mid)
+            except Exception:
+                await self.safe_delete(room.chat_id, old_mid)
+        if not room.started_msg_id:
+            msg = await self.bot.send_message(room.chat_id, text, reply_markup=kb)
+            room.started_msg_id = msg.message_id
+            self._track(room, msg.message_id)
         await self.schedule_move(room)
 
-    def game_status_text(self, room: Room) -> str:
+    def _move_label(self, game_key: str, value) -> str:
+        goal = self._goal_label(game_key, value)
+        if goal:
+            return f"{goal} ({value})"
+        if game_key == "dart":
+            return f"🎯 {value} очк."
+        if game_key == "bowling":
+            return f"🎳 {value} кегл."
+        return f"<b>{value}</b>"
+
+    def game_status_text(self, room: Room, note: str | None = None) -> str:
         g = GAMES[room.game_key]
         p1, p2 = room.players
-        cur = "⭐" if room.points else ""
-        head = (
-            f"{g['emoji']} <b>Игра началась!</b>\n"
-            f"<blockquote>🎮 {g['name']} | Ставка: {room.bet_str()} {cur}</blockquote>\n"
-            f"Игроки: <b>{self._name(room, p1)}</b> против <b>{self._name(room, p2)}</b>"
-        )
+        cur = "⭐" if room.points else "💰"
+        commission = ""
         if config.COMMISSION_PERCENT > 0:
-            head += f"\nКомиссия казино: {config.COMMISSION_PERCENT}%"
+            commission = f"\n🏦 Комиссия казино: <b>{config.COMMISSION_PERCENT}%</b>"
+        head = (
+            f"{g['emoji']} <b>{g['name']}</b>\n"
+            f"<blockquote>"
+            f"💵 Ставка: <b>{room.bet_str()}</b> {cur}\n"
+            f"👥 <b>{self._name(room, p1)}</b>  против  <b>{self._name(room, p2)}</b>"
+            f"{commission}"
+            f"</blockquote>"
+        )
         if room.status == "playing":
             if room.game_key == "coin":
-                head += f"\n\n🪙 Выбор стороны:"
+                lines = ["\n🪙 <b>Выбор сторон</b>"]
                 for uid in room.players:
                     picked = room.moves.get(uid)
                     if picked:
-                        head += f"\n{self._name(room, uid)}: {self._side_name(picked)} ✅"
-                head += f"\n\n🕹 Ходит <b>{self._name(room, room.turn)}</b> — выберите сторону кнопками."
-            else:
+                        auto = " 🤖" if room.auto_flags.get(uid) else ""
+                        lines.append(f"✅ {self._name(room, uid)} — <b>{self._side_name(picked)}</b>{auto}")
+                    else:
+                        lines.append(f"⏳ {self._name(room, uid)} — ждём выбор")
+                head += "\n".join(lines)
                 head += (
-                    f"\n\n🕹 Ходит <b>{self._name(room, room.turn)}</b>.\n"
-                    f"Отправьте {g['emoji']} (можно ответом на это сообщение) "
-                    f"или нажмите кнопку «Бросить»."
+                    f"\n\n🕹 <b>Ходит {self._name(room, room.turn)}</b>\n"
+                    f"<i>Выберите сторону кнопками ниже. На ход {config.MOVE_TIMEOUT} сек.</i>"
                 )
+            else:
+                lines = [f"\n{g['emoji']} <b>Ходы игроков</b>"]
+                for uid in room.players:
+                    if uid in room.moves:
+                        val = room.moves[uid]
+                        auto = " 🤖" if room.auto_flags.get(uid) else ""
+                        lines.append(
+                            f"✅ {self._name(room, uid)} — {self._move_label(room.game_key, val)}{auto}"
+                        )
+                    else:
+                        lines.append(f"⏳ {self._name(room, uid)} — ждём бросок")
+                head += "\n".join(lines)
+                head += (
+                    f"\n\n🕹 <b>Ходит {self._name(room, room.turn)}</b>\n"
+                    f"<i>Отправьте {g['emoji']} или нажмите «Бросить». "
+                    f"На ход {config.MOVE_TIMEOUT} сек, иначе бот бросит за вас.</i>"
+                )
+            if note:
+                head += f"\n\n⚠️ <i>{esc(note)}</i>"
         else:
             if room.winner_id is not None:
                 head += f"\n\n🏆 Победитель: <b>{self._name(room, room.winner_id)}</b>"
@@ -329,11 +405,13 @@ class RoomManager:
             await asyncio.sleep(config.MOVE_TIMEOUT)
             current = self.rooms.get(room.room_id)
             if current and current.status == "playing" and current.turn is not None:
-                m = await self.bot.send_message(
-                    current.chat_id,
-                    f"⏰ <b>{self._name(current, current.turn)}</b> не ходит — бот сделает ход за вас!",
+                await self.update_game_message(
+                    current,
+                    self.game_status_text(
+                        current,
+                        note=f"{self._name(current, current.turn)} не ходит — бот делает ход за него.",
+                    ),
                 )
-                self._track(current, m.message_id)
                 await self.auto_move(current)
         except asyncio.CancelledError:
             pass
@@ -343,22 +421,24 @@ class RoomManager:
             await asyncio.sleep(1.5)
             current = self.rooms.get(room.room_id)
             if current and current.status == "playing" and current.turn == BOT_ID:
-                m = await self.bot.send_message(current.chat_id, "🤖 Бот делает свой ход...")
-                self._track(current, m.message_id)
                 await self.auto_move(current)
         except asyncio.CancelledError:
             pass
 
     async def send_roll_and_move(self, room: Room, user_id: int, auto: bool = False) -> None:
         """Имитация броска: бот кидает кубик (анимация), ждёт, пока он «докрутится»,
-        и только потом раскрывает результат."""
+        удаляет анимационное сообщение и раскрывает результат в карточке игры."""
         if room.status != "playing" or room.turn != user_id:
             return
         g = GAMES[room.game_key]
         sent = await self.bot.send_dice(room.chat_id, emoji=g["emoji"])
-        self._track(room, sent.message_id)
+        value = sent.dice.value
         await asyncio.sleep(config.DICE_ROLL_DELAY)
-        await self.make_move(room, user_id, sent.dice.value, auto=auto)
+        # Кубик своё отыграл — убираем его из чата, результат остаётся в карточке.
+        await self.safe_delete(room.chat_id, sent.message_id)
+        if room.status != "playing" or room.turn != user_id:
+            return
+        await self.make_move(room, user_id, value, auto=auto)
 
     async def auto_move(self, room: Room) -> None:
         if room.status != "playing":
@@ -372,7 +452,6 @@ class RoomManager:
     async def make_move(self, room: Room, user_id: int, value, auto: bool = False) -> None:
         if room.status != "playing" or room.turn != user_id:
             return
-        g = GAMES[room.game_key]
 
         if room.game_key == "coin":
             side = "heads" if value == "heads" else "tails"
@@ -383,19 +462,17 @@ class RoomManager:
                 if auto:
                     side = "tails" if other_side == "heads" else "heads"  # бот берёт свободную
                 else:
-                    await self.bot.send_message(
-                        room.chat_id,
-                        f"🪙 Сторона «{self._side_name(side)}» уже занята! Выберите другую.",
+                    await self.update_game_message(
+                        room,
+                        self.game_status_text(
+                            room,
+                            note=f"Сторона «{self._side_name(side)}» уже занята — выберите другую.",
+                        ),
                     )
                     return
             room.moves[user_id] = side
             if auto:
-                m = await self.bot.send_message(
-                    room.chat_id,
-                    f"🤖 Бот сделал ход за <b>{self._name(room, user_id)}</b>: "
-                    f"выбрал «{self._side_name(side)}».",
-                )
-                self._track(room, m.message_id)
+                room.auto_flags[user_id] = True
             # оба выбрали -> бросок монеты
             if other in room.moves:
                 await self.finish_game(room)
@@ -412,18 +489,8 @@ class RoomManager:
         if room.game_key == "dart":
             value -= 1  # дротики: очки = выпавшее на кубике − 1
         room.moves[user_id] = value
-        auto_note = " 🤖 (ход бота)" if auto else ""
-        label = self._goal_label(room.game_key, value)
-        if label:
-            move_text = (
-                f"{g['emoji']} <b>{self._name(room, user_id)}</b>: {label} ({value}){auto_note}!"
-            )
-        else:
-            move_text = (
-                f"{g['emoji']} <b>{self._name(room, user_id)}</b> выбрасывает <b>{value}</b>{auto_note}!"
-            )
-        m = await self.bot.send_message(room.chat_id, move_text)
-        self._track(room, m.message_id)
+        if auto:
+            room.auto_flags[user_id] = True
 
         other = self._opponent(room, user_id)
         if other in room.moves:
@@ -464,6 +531,15 @@ class RoomManager:
 
     # ---------- завершение ----------
 
+    def _turn_line(self, room: Room, uid: int) -> str:
+        if room.game_key == "coin":
+            return self._side_name(room.moves.get(uid, "tails"))
+        if room.game_key in ("football", "basketball"):
+            value = room.moves.get(uid)
+            label = self._goal_label(room.game_key, value) if value is not None else ""
+            return f"{label} ({value})"
+        return str(room.moves.get(uid))
+
     async def finish_game(self, room: Room) -> None:
         if room.status != "playing":
             return
@@ -474,42 +550,65 @@ class RoomManager:
         pot = room.bet * 2
         commission = int(pot * config.COMMISSION_PERCENT / 100)
         prize = pot - commission
+        cur = "⭐" if room.points else "💰"
+        header = (
+            f"{g['emoji']} <b>{g['name']} — игра завершена</b>\n"
+            f"<blockquote>"
+            f"💵 Ставка: <b>{room.bet_str()}</b> {cur}\n"
+            f"👥 <b>{self._name(room, room.players[0])}</b>  против  "
+            f"<b>{self._name(room, room.players[1])}</b>"
+            f"</blockquote>"
+        )
 
         if room.game_key == "coin":
             await asyncio.sleep(config.DICE_ROLL_DELAY)  # имитация подбрасывания монетки
             flip = random.choice(["heads", "tails"])
+            flip_name = "Орёл 🦅" if flip == "heads" else "Решка 🪙"
             matched = [p for p in room.players if room.moves.get(p) == flip]
+            rows = []
+            for p in room.players:
+                pick = self._side_name(room.moves.get(p, "tails"))
+                ok = "✅" if room.moves.get(p) == flip else "❌"
+                rows.append(f"{ok} {self._name(room, p)} — <b>{pick}</b>")
+            text = (
+                f"🪙 <b>Монетка</b>\n"
+                f"<blockquote>💵 Ставка: <b>{room.bet_str()}</b> {cur}\n"
+                f"👥 <b>{self._name(room, room.players[0])}</b>  против  "
+                f"<b>{self._name(room, room.players[1])}</b></blockquote>\n\n"
+                f"🎯 Выпало: <b>{flip_name}</b>\n"
+                f"<blockquote>" + "\n".join(rows) + "</blockquote>\n\n"
+            )
             if len(matched) == 1:
                 w = matched[0]
                 l = self._opponent(room, w)
                 room.winner_id = w
                 room._pay(w, prize, f"Победа в комнате {room.room_id}")
                 self._record_stats(room, {w: ("win", prize - room.bet), l: ("lose", -room.bet)})
-                text = (
-                    f"🪙 Выпало: <b>{'Орёл 🦅' if flip == 'heads' else 'Решка 🪙'}</b>\n"
-                    f"<blockquote>🏆 Победитель: <b>{self._name(room, w)}</b> +{self._prize_str(room, prize)}</blockquote>"
+                text += (
+                    f"🏆 <b>Победитель: {self._name(room, w)}</b>\n"
+                    f"<blockquote>💰 Выигрыш: <b>+{self._prize_str(room, prize)}</b> "
+                    f"(чистый <b>+{self._prize_str(room, prize - room.bet)}</b>)</blockquote>"
                 )
             else:
                 for p in room.players:
                     room._refund(p, room.bet, f"Ничья в комнате {room.room_id}")
                 self._record_stats(room, {p: ("tie", 0) for p in room.players})
                 room.winner_id = None
-                tie_text = "🤝 Ничья! Ваша ставка возвращена — бот не выиграл." if room.vs_bot else "🤝 Ничья — ставки возвращены."
-                text = f"🪙 Выпало: <b>{'Орёл 🦅' if flip == 'heads' else 'Решка 🪙'}</b>\n{tie_text}"
+                tie_text = (
+                    "🤝 <b>Ничья!</b> Ваша ставка возвращена — бот не выиграл."
+                    if room.vs_bot
+                    else "🤝 <b>Ничья</b> — ставки возвращены."
+                )
+                text += tie_text
         else:
             p1, p2 = room.players
             v1, v2 = room.moves[p1], room.moves[p2]
-            if room.game_key in ("football", "basketball"):
-                l1 = self._goal_label(room.game_key, v1)
-                l2 = self._goal_label(room.game_key, v2)
-                line1 = f"{self._name(room, p1)}: {l1} ({v1})"
-                line2 = f"{self._name(room, p2)}: {l2} ({v2})"
-            else:
-                line1 = f"{self._name(room, p1)}: {v1}"
-                line2 = f"{self._name(room, p2)}: {v2}"
+            line1 = f"{self._name(room, p1)} — <b>{self._turn_line(room, p1)}</b>"
+            line2 = f"{self._name(room, p2)} — <b>{self._turn_line(room, p2)}</b>"
             text = (
-                f"{g['emoji']} <b>Результаты:</b>\n"
-                f"<blockquote><b>{line1}</b>\n<b>{line2}</b></blockquote>\n\n"
+                f"{header}\n\n"
+                f"📊 <b>Результаты</b>\n"
+                f"<blockquote>{line1}\n{line2}</blockquote>\n\n"
             )
             if v1 == v2:
                 for p in room.players:
@@ -517,23 +616,36 @@ class RoomManager:
                 self._record_stats(room, {p: ("tie", 0) for p in room.players})
                 room.winner_id = None  # ничья — победителя нет (в т.ч. против бота)
                 if room.vs_bot:
-                    text += "🤝 Ничья! Ваша ставка возвращена — бот не выиграл."
+                    text += "🤝 <b>Ничья!</b> Ваша ставка возвращена — бот не выиграл."
                 else:
-                    text += "🤝 Ничья — ставки возвращены."
+                    text += "🤝 <b>Ничья</b> — ставки возвращены."
             else:
                 w = p1 if v1 > v2 else p2
                 l = p2 if w == p1 else p1
                 room.winner_id = w
                 room._pay(w, prize, f"Победа в комнате {room.room_id}")
                 self._record_stats(room, {w: ("win", prize - room.bet), l: ("lose", -room.bet)})
-                text += f"<blockquote>🏆 Победитель: <b>{self._name(room, w)}</b> +{self._prize_str(room, prize)}</blockquote>"
+                text += (
+                    f"🏆 <b>Победитель: {self._name(room, w)}</b>\n"
+                    f"<blockquote>💰 Выигрыш: <b>+{self._prize_str(room, prize)}</b> "
+                    f"(чистый <b>+{self._prize_str(room, prize - room.bet)}</b>)</blockquote>"
+                )
 
-        try:
-            await self.update_game_message(room, text, None)
-        finally:
-            chat_id, msg_ids = room.chat_id, list(room.bot_msgs) + list(room.extra_msgs)
-            self.cleanup(room)
-            self._schedule_result_delete(chat_id, msg_ids)
+        await self._finish_with_message(room, text)
+
+    async def _finish_with_message(self, room: Room, text: str) -> None:
+        """Показывает итог в карточке игры, убирает временные сообщения и чистит комнату."""
+        await self.update_game_message(room, text, result_kb(room))
+        result_id = room.started_msg_id
+        chat_id = room.chat_id
+        temp_ids = [mid for mid in room.bot_msgs if mid != result_id] + list(room.extra_msgs)
+        room.extra_msgs = []
+        room.bot_msgs = [result_id] if result_id else []
+        self.cleanup(room)
+        for mid in temp_ids:
+            await self.safe_delete(chat_id, mid)
+        if result_id:
+            self._schedule_result_delete(chat_id, [result_id])
 
     def _prize_str(self, room: Room, prize: int) -> str:
         return f"⭐ {fmt(prize)}" if room.points else fmt(prize)
@@ -551,16 +663,19 @@ class RoomManager:
         prize = pot - commission
         room._pay(winner, prize, f"Победа (соперник сдался) в комнате {room.room_id}")
         self._record_stats(room, {winner: ("win", prize - room.bet), user_id: ("lose", -room.bet)})
+        g = GAMES[room.game_key]
+        cur = "⭐" if room.points else "💰"
         text = (
+            f"🏳️ <b>{g['emoji']} {g['name']} — игра завершена</b>\n"
+            f"<blockquote>💵 Ставка: <b>{room.bet_str()}</b> {cur}\n"
+            f"👥 <b>{self._name(room, room.players[0])}</b>  против  "
+            f"<b>{self._name(room, room.players[1])}</b></blockquote>\n\n"
             f"🏳️ <b>{self._name(room, user_id)}</b> сдался!\n"
-            f"<blockquote>🏆 Победитель: <b>{self._name(room, winner)}</b> +{self._prize_str(room, prize)}</blockquote>"
+            f"🏆 <b>Победитель: {self._name(room, winner)}</b>\n"
+            f"<blockquote>💰 Выигрыш: <b>+{self._prize_str(room, prize)}</b> "
+            f"(чистый <b>+{self._prize_str(room, prize - room.bet)}</b>)</blockquote>"
         )
-        try:
-            await self.update_game_message(room, text, None)
-        finally:
-            chat_id, msg_ids = room.chat_id, list(room.bot_msgs) + list(room.extra_msgs)
-            self.cleanup(room)
-            self._schedule_result_delete(chat_id, msg_ids)
+        await self._finish_with_message(room, text)
         return True
 
     async def cancel_room(self, room: Room, user_id: int) -> tuple[bool, str | None]:
@@ -572,12 +687,11 @@ class RoomManager:
         self._cancel_task(room.join_task)
         room.join_task = None
         room._refund(room.creator_id, room.bet, f"Комната отменена ({room.room_id})")
-        try:
-            await self.delete_room_message(room)
-            m = await self.bot.send_message(room.chat_id, "🚫 Комната отменена создателем.")
-            self._schedule_result_delete(room.chat_id, [m.message_id])
-        finally:
-            self.cleanup(room)
+        await self._close_notice(
+            room,
+            "🚫 <b>Комната отменена создателем</b>\n"
+            "<blockquote>Ставка возвращена на баланс.</blockquote>",
+        )
         return True, None
 
     async def close_room(self, room: Room, reason: str) -> None:
@@ -590,28 +704,53 @@ class RoomManager:
         self._cancel_task(room.move_task)
         room.move_task = None
         if len(room.players) == 1:
-            room._refund(room.creator_id, room.bet, f"Комната удалена ({room.room_id})")
-        try:
-            await self.delete_room_message(room)
-            m = await self.bot.send_message(room.chat_id, f"🚫 {reason}")
-            self._schedule_result_delete(room.chat_id, [m.message_id])
-        finally:
-            self.cleanup(room)
+            room._refund(room.creator_id, room.bet, f"Комната закрыта ({room.room_id})")
+        await self._close_notice(room, f"🚫 <b>{esc(reason)}</b>")
+
+    async def _close_notice(self, room: Room, text: str) -> None:
+        """Аккуратно превращает карточку комнаты в короткое уведомление и чистит её."""
+        mid = room.message_id
+        room.message_id = None
+        chat_id = room.chat_id
+        changed = False
+        if mid:
+            try:
+                await self.bot.edit_message_text(text, chat_id, mid, reply_markup=empty_kb())
+                changed = True
+            except Exception:
+                await self.safe_delete(chat_id, mid)
+        if not changed:
+            try:
+                sent = await self.bot.send_message(chat_id, text, reply_markup=empty_kb())
+                mid = sent.message_id
+            except Exception:
+                mid = None
+        self.cleanup(room)
+        if mid:
+            self._schedule_result_delete(chat_id, [mid])
 
     # ---------- вспомогательное ----------
 
-    async def update_game_message(self, room: Room, text: str, kb=None) -> None:
+    async def update_game_message(self, room: Room, text: str, kb=None) -> bool:
+        """Обновляет карточку игры на месте; если не получилось — отправляет новую."""
         if kb is None:
-            kb = throw_kb(room) if room.status == "playing" else None
-        try:
-            await self.bot.edit_message_text(text, room.chat_id, room.started_msg_id, reply_markup=kb)
-        except Exception:
+            kb = throw_kb(room) if room.status == "playing" else empty_kb()
+        if room.started_msg_id:
             try:
-                msg = await self.bot.send_message(room.chat_id, text, reply_markup=kb)
-                room.started_msg_id = msg.message_id
-                self._track(room, msg.message_id)
+                await self.bot.edit_message_text(text, room.chat_id, room.started_msg_id, reply_markup=kb)
+                return True
             except Exception as e:
-                logger.warning("update_game_message failed: %s", e)
+                if "not modified" in str(e).lower():
+                    return True
+                logger.warning("update_game_message edit failed: %s", e)
+        try:
+            msg = await self.bot.send_message(room.chat_id, text, reply_markup=kb)
+            room.started_msg_id = msg.message_id
+            self._track(room, msg.message_id)
+            return True
+        except Exception as e:
+            logger.warning("update_game_message failed: %s", e)
+            return False
 
     async def delete_room_message(self, room: Room) -> None:
         if not room.message_id:
@@ -622,7 +761,9 @@ class RoomManager:
             await self.bot.delete_message(room.chat_id, mid)
         except Exception:
             try:
-                await self.bot.edit_message_text("Игра началась 👇", room.chat_id, mid)
+                await self.bot.edit_message_text(
+                    "⏳ <b>Игра начинается…</b>", room.chat_id, mid, reply_markup=empty_kb()
+                )
             except Exception:
                 pass
 

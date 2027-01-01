@@ -2771,3 +2771,336 @@ code {
     font-size: 1.15rem;
   }
 }
+
+/* ================================================================== */
+/*  Новый дизайн: главная, быстрый вход и приглашения                 */
+/* ================================================================== */
+.home-hero-v2 {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(270px, 0.85fr);
+  gap: 1.1rem;
+  align-items: center;
+  padding: 1.5rem;
+  border-color: rgba(129, 140, 248, 0.35);
+  background:
+    radial-gradient(circle at 8% 0%, rgba(139, 92, 246, 0.34), transparent 48%),
+    radial-gradient(circle at 95% 8%, rgba(56, 189, 248, 0.24), transparent 46%),
+    linear-gradient(145deg, rgba(15, 23, 42, 0.78), rgba(30, 27, 75, 0.55));
+}
+
+.hero-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.hero-subtitle {
+  max-width: 480px;
+}
+
+.quick-join-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.55rem;
+  padding: 1rem;
+  border-radius: 18px;
+  border: 1px solid rgba(96, 165, 250, 0.38);
+  background:
+    linear-gradient(150deg, rgba(59, 130, 246, 0.22), rgba(139, 92, 246, 0.2) 55%, rgba(2, 6, 23, 0.55));
+  box-shadow: 0 16px 34px rgba(2, 6, 23, 0.42);
+  backdrop-filter: blur(8px);
+}
+
+.quick-join-head {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.quick-join-head > div {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.quick-join-icon {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  flex: 0 0 auto;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.12);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  font-size: 1.25rem;
+}
+
+.quick-join-row {
+  display: flex;
+  gap: 0.45rem;
+  align-items: stretch;
+}
+
+.quick-join-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 600;
+}
+
+.quick-join-row .btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.quick-join-hint {
+  line-height: 1.35;
+}
+
+/* Карточки комнат в списке */
+.room-card-v2 {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.8rem 0.9rem;
+  border-radius: 16px;
+  background:
+    linear-gradient(140deg, rgba(255, 255, 255, 0.065), rgba(255, 255, 255, 0.02));
+  box-shadow: 0 8px 20px rgba(2, 6, 23, 0.22);
+  transition: transform 0.16s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.room-card-v2:not(.static):hover {
+  transform: translateY(-2px);
+  border-color: rgba(139, 92, 246, 0.6);
+  box-shadow: 0 14px 28px rgba(2, 6, 23, 0.4);
+}
+
+.room-card-icon {
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  flex: 0 0 auto;
+  border-radius: 14px;
+  font-size: 1.45rem;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+
+.room-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  flex: 1;
+  min-width: 0;
+}
+
+.room-card-body .room-head {
+  justify-content: flex-start;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.room-join-cta {
+  flex: 0 0 auto;
+  padding: 0.42rem 0.7rem;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--primary), var(--accent));
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #fff;
+  white-space: nowrap;
+  box-shadow: 0 8px 18px rgba(76, 29, 149, 0.35);
+}
+
+/* Блок выбранной игры */
+.selected-game-box-v2 {
+  border-radius: 16px;
+  border: 1px solid rgba(139, 92, 246, 0.32);
+  background:
+    linear-gradient(135deg, rgba(139, 92, 246, 0.16), rgba(59, 130, 246, 0.1));
+}
+
+.game-picker-card {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(59, 130, 246, 0.14), transparent 42%),
+    var(--glass);
+}
+
+/* Приглашение в лобби */
+.invite-box {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  width: 100%;
+  max-width: 560px;
+  padding: 0.9rem;
+  border-radius: 16px;
+  border: 1px solid rgba(139, 92, 246, 0.4);
+  background:
+    linear-gradient(140deg, rgba(139, 92, 246, 0.16), rgba(59, 130, 246, 0.1) 60%, rgba(2, 6, 23, 0.35));
+  box-shadow: 0 12px 28px rgba(2, 6, 23, 0.3);
+  text-align: left;
+}
+
+.invite-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.invite-label {
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+  color: #c4b5fd;
+}
+
+.invite-link-row {
+  display: flex;
+  gap: 0.45rem;
+  align-items: stretch;
+  flex-wrap: wrap;
+}
+
+.invite-link-input {
+  flex: 1 1 190px;
+  min-width: 0;
+  font-size: 0.82rem;
+  color: #bfdbfe;
+  background: rgba(2, 6, 23, 0.5);
+}
+
+.invite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.invite-actions .btn {
+  text-decoration: none;
+}
+
+.invite-hint {
+  line-height: 1.4;
+}
+
+/* Экран входа по ссылке */
+.join-loading-card,
+.join-error-card {
+  max-width: 480px;
+  margin: 1.5rem auto 0;
+  padding: 1.6rem 1.2rem;
+}
+
+.join-loading-code {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.4rem 0.8rem;
+  border-radius: 999px;
+  border: 1px solid rgba(139, 92, 246, 0.4);
+  background: rgba(139, 92, 246, 0.14);
+  font-size: 0.9rem;
+}
+
+.join-loading-code code {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #e0e7ff;
+}
+
+.join-error-emoji {
+  font-size: 2.4rem;
+}
+
+/* Мини-инструкция на главной */
+.howto-card {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(16, 185, 129, 0.12), transparent 45%),
+    var(--glass);
+}
+
+.howto-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.howto-list li {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.55rem;
+  font-size: 0.86rem;
+  color: #cbd5f5;
+  line-height: 1.35;
+}
+
+.howto-step {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  flex: 0 0 auto;
+  border-radius: 50%;
+  background: linear-gradient(135deg, var(--primary), var(--accent));
+  color: #fff;
+  font-size: 0.74rem;
+  font-weight: 800;
+}
+
+.quick-link {
+  transition: transform 0.16s ease, border-color 0.2s ease, background 0.2s ease;
+}
+
+.quick-link:hover {
+  transform: translateY(-2px);
+  border-color: rgba(139, 92, 246, 0.5);
+  background: var(--glass-strong);
+}
+
+.account-card-v2 {
+  background:
+    radial-gradient(circle at 100% 0%, rgba(139, 92, 246, 0.14), transparent 45%),
+    var(--glass);
+}
+
+.actions-row .btn {
+  text-decoration: none;
+}
+
+@media (max-width: 760px) {
+  .home-hero-v2 {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 1.15rem 1rem;
+  }
+
+  .quick-join-card {
+    padding: 0.85rem;
+  }
+}
+
+@media (max-width: 480px) {
+  .quick-join-row {
+    flex-direction: column;
+  }
+
+  .quick-join-row .btn {
+    width: 100%;
+  }
+
+  .room-join-cta {
+    padding: 0.34rem 0.55rem;
+    font-size: 0.7rem;
+  }
+
+  .room-card-icon {
+    width: 40px;
+    height: 40px;
+    font-size: 1.25rem;
+  }
+}
