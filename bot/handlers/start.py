@@ -73,11 +73,14 @@ async def cmd_start(msg: Message, state: FSMContext, command: CommandObject):
     # реферальная ссылка
     if ref_arg and ref_arg.isdigit() and int(ref_arg) != msg.from_user.id:
         if set_referrer(msg.from_user.id, int(ref_arg)):
-            await msg.bot.send_message(
-                int(ref_arg),
-                f"🎉 По вашей реферальной ссылке зашёл новый игрок <b>@{esc(msg.from_user.username or msg.from_user.id)}</b>!\n"
-                f"Вы получите бонус, когда он сделает первую ставку.",
-            )
+            try:
+                await msg.bot.send_message(
+                    int(ref_arg),
+                    f"🎉 По вашей реферальной ссылке зашёл новый игрок <b>@{esc(msg.from_user.username or msg.from_user.id)}</b>!\n"
+                    f"Вы получите бонус, когда он сделает первую ставку.",
+                )
+            except Exception:
+                pass
 
     if config.payments_enabled():
         money_lines = (
@@ -86,6 +89,13 @@ async def cmd_start(msg: Message, state: FSMContext, command: CommandObject):
         )
     else:
         money_lines = "🎁 Промокоды\n"
+
+    site = config.get_web_url()
+    site_line = (
+        f"🌐 <b>Сайт:</b> <a href=\"{esc(site)}\">{esc(site)}</a>\n"
+        if site.startswith(("http://", "https://"))
+        else ""
+    )
 
     await msg.answer(
         f"🎰 <b>Добро пожаловать в Казино!</b>\n\n"
@@ -97,6 +107,7 @@ async def cmd_start(msg: Message, state: FSMContext, command: CommandObject):
         f"🔄 <b>Обмен очков</b> — ⭐ ↔ 💰 по выгодному курсу\n"
         f"📊 Моя статистика и топ игроков\n"
         f"{money_lines}"
+        f"{site_line}"
         f"🌐 <b>Войти на сайт</b> — /site: бот пришлёт код для входа в веб-казино\n"
         f"🎁 <b>/daily</b> — ежедневный бонус\n"
         f"👥 <b>Пригласи друга</b> — получи бонус за каждого",
@@ -128,7 +139,7 @@ async def cmd_help(msg: Message, state: FSMContext):
         f"<blockquote>🎲 <b>Как ходить:</b> отправьте эмодзи игры (например 🎲) или нажмите "
         f"кнопку «Бросить». Если не ходите 30 сек — бот сделает ход за вас.</blockquote>\n\n"
         f"🔄 <b>Обмен очков</b> — /convert: конвертируйте 💰 в ⭐ по выгодному курсу "
-        f"(1 💰 = 1.5 ⭐) или обратно.\n\n"
+        f"(1 💰 = {config.POINTS_BUY_RATE / 100:g} ⭐) или обратно.\n\n"
         f"{money_block}"
         f"🏆 <b>Топы</b> — /top (баланс) и /topbot (очки ⭐).\n\n"
         f"🎁 <b>Промокод</b> — активируйте бонусы через /promo.",

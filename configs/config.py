@@ -1,4 +1,6 @@
 import os
+import socket
+import urllib.request
 
 from dotenv import load_dotenv
 
@@ -23,6 +25,81 @@ ADMIN_IDS = _int_list("ADMIN_IDS")
 # ==== Веб-сайт ====
 # Адрес сайта, который бот показывает игрокам (кнопка «Войти на сайт»).
 WEB_URL = os.getenv("WEB_URL", "http://localhost:3000").strip().rstrip("/") or "http://localhost:3000"
+
+
+def _is_local_host(host: str) -> bool:
+    return host.strip().lower() in {"localhost", "127.0.0.1", "0.0.0.0", "::1"}
+
+
+def _detect_lan_ip() -> str:
+    """Локальный IP машины (для запуска без Docker / в домашней сети)."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(1)
+            sock.connect(("8.8.8.8", 80))
+            ip = sock.getsockname()[0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127."):
+                return ip
+    except OSError:
+        pass
+    return ""
+
+
+def _url_reachable(base_url: str) -> bool:
+    try:
+        with urllib.request.urlopen(f"{base_url}/health", timeout=1.5) as response:
+            return response.status == 200
+    except Exception:
+        return False
+
+
+_resolved_web_url: str | None = None
+
+
+def get_web_url() -> str:
+    """Актуальный адрес сайта для ссылок и кнопок в боте.
+
+    Приоритет:
+    1. WEB_URL из .env, если это не localhost/127.0.0.1;
+    2. DOMAIN из .env (production за Caddy — https://DOMAIN);
+    3. автоопределение: сначала проверяем LAN-IP, доступный с этого же
+       сервера/контейнера, иначе — localhost.
+    """
+    global _resolved_web_url
+    if _resolved_web_url:
+        return _resolved_web_url
+
+    raw = (os.getenv("WEB_URL") or "").strip().rstrip("/")
+    if raw.startswith(("http://", "https://")):
+        host = raw.split("//", 1)[-1].split("/", 1)[0].split(":", 1)[0]
+        if not _is_local_host(host):
+            _resolved_web_url = raw
+            return _resolved_web_url
+
+    domain = (os.getenv("DOMAIN") or "").strip().rstrip("/")
+    if domain:
+        if not domain.startswith(("http://", "https://")):
+            domain = f"https://{domain}"
+        _resolved_web_url = domain.rstrip("/")
+        return _resolved_web_url
+
+    port = _int("PORT", 3000)
+    lan_ip = _detect_lan_ip()
+    if lan_ip:
+        candidate = f"http://{lan_ip}:{port}"
+        if _url_reachable(candidate):
+            _resolved_web_url = candidate
+            return candidate
+
+    _resolved_web_url = (raw or f"http://localhost:{port}").rstrip("/")
+    return _resolved_web_url
 # Глобальный выключатель веб-админки (0 — вход в /admin запрещён).
 ADMIN_PANEL_ENABLED = os.getenv("ADMIN_PANEL_ENABLED", "1").strip().lower() not in {
     "0", "false", "no", "off"

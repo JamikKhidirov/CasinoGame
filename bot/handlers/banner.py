@@ -97,7 +97,7 @@ async def admin_banner_toggle(cb: CallbackQuery):
         await cb.answer("Баннер не найден", show_alert=True)
         return
     set_banner_enabled(banner["id"], not banner["enabled"])
-    await cb.answer()
+    # admin_banners_list сам вызовет cb.answer() — повторный answer даёт ошибку Telegram
     await admin_banners_list(cb)
 
 
@@ -128,21 +128,21 @@ async def admin_banner_create(cb: CallbackQuery, state: FSMContext):
 
 @router.message(AdminBanner.name)
 async def admin_banner_name(msg: Message, state: FSMContext):
-    await state.update_data(name=msg.text.strip())
+    await state.update_data(name=(msg.text or "").strip())
     await state.set_state(AdminBanner.title)
     await msg.answer("Шаг 2/7 — Заголовок (покажется в посте):", reply_markup=cancel_kb())
 
 
 @router.message(AdminBanner.title)
 async def admin_banner_title(msg: Message, state: FSMContext):
-    await state.update_data(title=msg.text.strip())
+    await state.update_data(title=(msg.text or "").strip())
     await state.set_state(AdminBanner.text)
     await msg.answer("Шаг 3/7 — Текст/описание (можно HTML-разметку):", reply_markup=cancel_kb())
 
 
 @router.message(AdminBanner.text)
 async def admin_banner_text(msg: Message, state: FSMContext):
-    await state.update_data(text=msg.text.strip())
+    await state.update_data(text=(msg.text or "").strip())
     await state.set_state(AdminBanner.photo)
     await msg.answer("Шаг 4/7 — Пришлите фото (или отправьте «нет»):", reply_markup=cancel_kb())
 
@@ -163,14 +163,14 @@ async def admin_banner_photo(msg: Message, state: FSMContext):
 
 @router.message(AdminBanner.button_text)
 async def admin_banner_button_text(msg: Message, state: FSMContext):
-    await state.update_data(button_text=msg.text.strip())
+    await state.update_data(button_text=(msg.text or "").strip())
     await state.set_state(AdminBanner.button_url)
     await msg.answer("Шаг 6/7 — Ссылка кнопки (URL):", reply_markup=cancel_kb())
 
 
 @router.message(AdminBanner.button_url)
 async def admin_banner_button_url(msg: Message, state: FSMContext):
-    await state.update_data(button_url=msg.text.strip())
+    await state.update_data(button_url=(msg.text or "").strip())
     await state.set_state(AdminBanner.interval)
     await msg.answer(
         f"Шаг 7/7 — Интервал авто-рассылки в минутах\n"

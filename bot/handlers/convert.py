@@ -6,6 +6,8 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 import config
 from database import change_balance, change_points, ensure_user, get_user
+
+
 from keyboards import BTN_CONVERT, cancel_kb
 from utils import fmt
 
@@ -87,7 +89,7 @@ async def convert_amount(msg: Message, state: FSMContext):
     if direction not in ("buy", "sell"):
         await msg.answer("Что-то пошло не так — начните заново.")
         return
-    user = get_user(msg.from_user.id)
+    user = ensure_user(msg.from_user.id, msg.from_user.username, msg.from_user.first_name)
 
     if direction == "buy":
         if amount > user["balance"]:

@@ -314,6 +314,199 @@ async function testDurak(host, guest) {
     "нет ошибок у клиентов", JSON.stringify([...host.errors, ...guest.errors]));
 }
 
+/* --------------------------- Удачные игры -------------------------- */
+const LUCK_RANGES = {
+  dart: [0, 5],
+  football: [1, 5],
+  basketball: [1, 5],
+  bowling: [1, 6],
+  slot: [0, 63],
+};
+
+async function testLuckGames(host, guest) {
+  console.log("УДАЧНЫЕ ИГРЫ (ДРОТИКИ, ФУТБОЛ, БАСКЕТБОЛ, БОУЛИНГ, СЛОТ)");
+  for (const [gameType, [min, max]] of Object.entries(LUCK_RANGES)) {
+    host.state = null;
+    guest.state = null;
+    await createRoom(host, guest, gameType, 100);
+
+    const finished = Promise.all([
+      once(host.socket, "gameFinished", 20000),
+      once(guest.socket, "gameFinished", 20000),
+    ]);
+
+    const clients = [host, guest];
+    for (let step = 0; step < 40; step += 1) {
+      const room = host.state;
+      if (!room || room.status !== "playing") break;
+      const current = clients.find((c) => c.state && c.state.currentTurn === c.state.yourId);
+      if (!current) {
+        await sleep(80);
+        continue;
+      }
+      const me = current.state.players.find((p) => p.id === current.state.yourId);
+      if (!me || (me.dice !== null && me.dice !== undefined)) {
+        await sleep(80);
+        continue;
+      }
+      act(current, "roll");
+      await waitForState(current, (s) => {
+        const mine = s.players.find((p) => p.id === s.yourId);
+        return !mine || (mine.dice !== null && mine.dice !== undefined);
+      }, 5000).catch(() => {});
+      await sleep(60);
+    }
+
+    const [hostEnd] = await finished;
+    const finalState = host.state;
+    check(finalState.status === "finished", `${gameType}: игра завершилась`);
+    check(Array.isArray(hostEnd.winner) && hostEnd.winner.length >= 1, `${gameType}: есть победитель`);
+    const values = Object.values(finalState.results || {}).map((r) => r.dice);
+    check(
+      values.length === 2 && values.every((v) => Number.isInteger(v) && v >= min && v <= max),
+      `${gameType}: результаты в диапазоне ${min}..${max}`,
+      JSON.stringify(values)
+    );
+    const payouts = Object.values(finalState.results || {}).reduce((sum, r) => sum + (r.payout || 0), 0);
+    check(payouts === finalState.bet * 2, `${gameType}: банк выплачен полностью`, `payouts=${payouts}`);
+    check(
+      host.errors.length === 0 && guest.errors.length === 0,
+      `${gameType}: нет ошибок у клиентов`,
+      JSON.stringify([...host.errors, ...guest.errors])
+    );
+  }
+}
+
+async function testCoin(host, guest) {
+  console.log("МОНЕТКА");
+
+  // Разные стороны: ровно один угадывает.
+  host.state = null;
+  guest.state = null;
+  await createRoom(host, guest, "coin", 100);
+  const finished = Promise.all([
+    once(host.socket, "gameFinished", 15000),
+    once(guest.socket, "gameFinished", 15000),
+  ]);
+  const pick = (client, side) => client.socket.emit("playerAction", { action: "pick", side });
+  for (let step = 0; step < 30; step += 1) {
+    const room = host.state;
+    if (!room || room.status !== "playing") break;
+    const current = [host, guest].find((c) => c.state?.currentTurn === c.state?.yourId);
+    if (!current) {
+      await sleep(60);
+      continue;
+    }
+    const me = current.state.players.find((p) => p.id === current.state.yourId);
+    if (me && (me.dice === "heads" || me.dice === "tails")) {
+      await sleep(60);
+      continue;
+    }
+    pick(current, current === host ? "heads" : "tails");
+    await sleep(80);
+  }
+  const [coinEnd] = await finished;
+  const coinState = host.state;
+  check(coinState.status === "finished", "монетка: игра завершилась");
+  check(coinState.coinFlip === "heads" || coinState.coinFlip === "tails",
+    "монетка: сторона подброшена", String(coinState.coinFlip));
+  check(coinEnd.winner?.length === 1, "монетка: ровно один победитель", JSON.stringify(coinEnd.winner));
+  const coinResults = Object.values(coinState.results || {});
+  check(
+    coinResults.some((r) => r.outcome === "win") && coinResults.some((r) => r.outcome === "lose"),
+    "монетка: есть победа и поражение",
+    JSON.stringify(coinState.results)
+  );
+  const coinPayouts = coinResults.reduce((sum, r) => sum + (r.payout || 0), 0);
+  check(coinPayouts === 200, "монетка: банк выплачен полностью", `payouts=${coinPayouts}`);
+
+  // Одинаковые стороны: ничья и возврат ставок.
+  host.state = null;
+  guest.state = null;
+  await createRoom(host, guest, "coin", 100);
+  const finishedTie = Promise.all([
+    once(host.socket, "gameFinished", 15000),
+    once(guest.socket, "gameFinished", 15000),
+  ]);
+  for (let step = 0; step < 30; step += 1) {
+    const room = host.state;
+    if (!room || room.status !== "playing") break;
+    const current = [host, guest].find((c) => c.state?.currentTurn === c.state?.yourId);
+    if (!current) {
+      await sleep(60);
+      continue;
+    }
+    const me = current.state.players.find((p) => p.id === current.state.yourId);
+    if (me && (me.dice === "heads" || me.dice === "tails")) {
+      await sleep(60);
+      continue;
+    }
+    pick(current, "heads");
+    await sleep(80);
+  }
+  await finishedTie;
+  const tieState = host.state;
+  const tieOutcomes = Object.values(tieState.results || {}).map((r) => r.outcome);
+  check(
+    tieOutcomes.length === 2 && tieOutcomes.every((o) => o === "tie"),
+    "монетка: одинаковая сторона даёт ничью",
+    JSON.stringify(tieState.results)
+  );
+  const tiePayouts = Object.values(tieState.results || {}).reduce((sum, r) => sum + (r.payout || 0), 0);
+  check(tiePayouts === 200, "монетка: при ничьей ставки возвращены", `payouts=${tiePayouts}`);
+  check(
+    host.errors.length === 0 && guest.errors.length === 0,
+    "монетка: нет ошибок у клиентов",
+    JSON.stringify([...host.errors, ...guest.errors])
+  );
+}
+
+async function testBotNewGame(host) {
+  console.log("БОТ В НОВОЙ ИГРЕ (СЛОТ)");
+  host.state = null;
+  const joined = once(host.socket, "joined");
+  host.socket.emit("join", {
+    userId: host.userId,
+    userName: host.name,
+    gameType: "slot",
+    bet: 25,
+    maxPlayers: 2,
+  });
+  const { roomId } = await joined;
+  check(Boolean(roomId), "слот: комната создана");
+
+  const withBot = waitForState(host, (s) => s.players.some((p) => p.isBot));
+  host.socket.emit("addBot");
+  await withBot;
+
+  const started = once(host.socket, "gameStarted");
+  const finished = once(host.socket, "gameFinished", 25000);
+  host.socket.emit("startGame");
+  await started;
+
+  for (let step = 0; step < 60; step += 1) {
+    const state = host.state;
+    if (!state || state.status !== "playing") break;
+    if (state.currentTurn === state.yourId) {
+      const me = state.players.find((p) => p.id === state.yourId);
+      if (me && (me.dice === null || me.dice === undefined)) {
+        host.socket.emit("playerAction", { action: "roll" });
+      }
+    }
+    await sleep(120);
+  }
+
+  const end = await finished;
+  check(host.state.status === "finished", "слот с ботом: игра завершилась");
+  check(Array.isArray(end.winner) && end.winner.length >= 1, "слот с ботом: есть победитель");
+  const bot = host.state.players.find((p) => p.isBot);
+  check(
+    Boolean(bot) && Number.isInteger(bot.dice) && bot.dice >= 0 && bot.dice <= 63,
+    "слот с ботом: бот крутил барабаны",
+    JSON.stringify(bot)
+  );
+}
+
 /* --------------------------- Бот вместо друга ---------------------- */
 async function testBotsSolo(host) {
   console.log("БОТЫ (соло)");
@@ -653,7 +846,10 @@ async function main() {
     await testDice(host, guest);
     await testBlackjack(host, guest);
     await testDurak(host, guest);
+    await testLuckGames(host, guest);
+    await testCoin(host, guest);
     await testBotsSolo(host);
+    await testBotNewGame(host);
     await testRestApi();
     await testRoomVisibility();
   } catch (err) {

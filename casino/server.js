@@ -77,9 +77,57 @@ if (USING_FALLBACK_PASSWORD) {
   );
 }
 
-const GAME_TYPES = new Set(["blackjack", "durak", "dice"]);
+// Все игры сайта. «Удачные» игры (кости, дротики, футбол, баскетбол,
+// боулинг, слот, монетка) устроены одинаково: каждый игрок делает один ход,
+// после чего сравниваются результаты. Карточные игры живут по своим правилам.
+const GAME_CONFIG = {
+  blackjack: { title: "Блэкджек 21", maxPlayers: 4 },
+  durak: { title: "Дурак", maxPlayers: 4 },
+  dice: { title: "Кости", maxPlayers: 4 },
+  dart: { title: "Дротики", maxPlayers: 4 },
+  football: { title: "Футбол", maxPlayers: 4 },
+  basketball: { title: "Баскетбол", maxPlayers: 4 },
+  bowling: { title: "Боулинг", maxPlayers: 4 },
+  slot: { title: "Слот", maxPlayers: 4 },
+  coin: { title: "Монетка", maxPlayers: 4 },
+};
+const GAME_TYPES = new Set(Object.keys(GAME_CONFIG));
+const LUCK_GAMES = new Set(["dice", "dart", "football", "basketball", "bowling", "slot"]);
 const MAX_PLAYERS = 4;
 const MIN_PLAYERS = 2;
+
+function gameMaxPlayers(gameType) {
+  return Math.min(MAX_PLAYERS, GAME_CONFIG[gameType]?.maxPlayers || MAX_PLAYERS);
+}
+
+function normalizeMaxPlayers(gameType, raw) {
+  const max = gameMaxPlayers(gameType);
+  return Math.min(max, Math.max(MIN_PLAYERS, Number.parseInt(raw, 10) || 4));
+}
+
+/** Случайный результат хода для «удачной» игры. */
+function rollGameValue(gameType) {
+  switch (gameType) {
+    case "dice":
+      return crypto.randomInt(1, 7);
+    case "dart":
+      return crypto.randomInt(0, 6);
+    case "football":
+    case "basketball":
+      return crypto.randomInt(1, 6);
+    case "bowling":
+      return crypto.randomInt(1, 7);
+    case "slot":
+      // Три барабана по 4 позиции = 64 комбинации (0..63).
+      return crypto.randomInt(0, 64);
+    default:
+      return crypto.randomInt(1, 7);
+  }
+}
+
+function randomCoinSide() {
+  return crypto.randomInt(2) === 0 ? "heads" : "tails";
+}
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
 
@@ -607,7 +655,7 @@ class Room {
     this.id = id;
     this.gameType = GAME_TYPES.has(options.gameType) ? options.gameType : "blackjack";
     this.bet = Math.min(MAX_BET, Math.max(MIN_BET, Number(options.bet) || 100));
-    this.maxPlayers = Math.min(MAX_PLAYERS, Math.max(MIN_PLAYERS, Number(options.maxPlayers) || 4));
+    this.maxPlayers = normalizeMaxPlayers(this.gameType, options.maxPlayers);
     this.creatorId = options.creatorId ?? null;
     this.status = "waiting"; // waiting | playing | finished
     this.createdAt = Date.now();
@@ -620,6 +668,7 @@ class Room {
     this.results = {};
     this.players = new Map();
     this.diceRolls = {};
+    this.coinFlip = null;
     this.attacker = null;
     this.defender = null;
     this.betsReserved = false;
@@ -715,6 +764,7 @@ class Room {
       winner: this.winner,
       results: this.results,
       diceRolls: this.diceRolls,
+      coinFlip: this.coinFlip,
       attacker: this.attacker,
       defender: this.defender,
       betsReserved: this.betsReserved,
@@ -737,6 +787,7 @@ class Room {
     room.winner = Array.isArray(state.winner) ? state.winner : [];
     room.results = state.results || {};
     room.diceRolls = state.diceRolls || {};
+    room.coinFlip = state.coinFlip || null;
     room.attacker = state.attacker || null;
     room.defender = state.defender || null;
     room.betsReserved = Boolean(state.betsReserved);
@@ -776,6 +827,7 @@ class Room {
       trump: this.trump,
       winner: this.winner,
       results: this.results,
+      coinFlip: this.coinFlip,
       attacker: this.attacker,
       defender: this.defender,
       table: this.table,
@@ -975,7 +1027,11 @@ async function botTurn(room) {
 
   if (room.gameType === "blackjack") {
     handleBlackjackAction(room, bot, bot.score < 17 ? "hit" : "stand");
-  } else if (room.gameType === "dice") {
+  } else if (room.gameType === "coin") {
+    if (room.diceRolls[bot.id] === undefined) {
+      handleDiceAction(room, bot, "pick", randomCoinSide());
+    }
+  } else if (LUCK_GAMES.has(room.gameType)) {
     if (room.diceRolls[bot.id] === undefined) handleDiceAction(room, bot, "roll");
   } else if (room.gameType === "durak") {
     if (room.currentTurn === room.defender) {
@@ -1171,6 +1227,7 @@ function resolveBout(room, defenderTakes) {
 
 function initDice(room) {
   room.diceRolls = {};
+  room.coinFlip = null;
   room.winner = [];
   room.results = {};
   room.settled = false;
@@ -1188,10 +1245,26 @@ function initDice(room) {
 async function finishDice(room) {
   if (room.status !== "playing" || room.settled) return;
   const players = room.playerList();
-  const scored = players.map((p) => ({ id: p.id, value: room.diceRolls[p.id] ?? 0 }));
-  const best = Math.max(...scored.map((s) => s.value));
+  const title = GAME_CONFIG[room.gameType]?.title || "Игра";
+
+  if (room.gameType === "coin") {
+    room.coinFlip = randomCoinSide();
+    let winners = players
+      .filter((p) => room.diceRolls[p.id] === room.coinFlip)
+      .map((p) => p.id);
+    // Никто не угадал (например, все выбрали одну сторону) — возвращаем ставки.
+    if (!winners.length) winners = players.map((p) => p.id);
+    await settleRoom(room, winners, title);
+    return;
+  }
+
+  const scored = players.map((p) => ({
+    id: p.id,
+    value: Number(room.diceRolls[p.id] ?? 0),
+  }));
+  const best = scored.length ? Math.max(...scored.map((s) => s.value)) : 0;
   const winners = scored.filter((s) => s.value === best).map((s) => s.id);
-  await settleRoom(room, winners, "Кости");
+  await settleRoom(room, winners, title);
 }
 
 /* ------------------------------ выплаты ---------------------------- */
@@ -1413,10 +1486,13 @@ async function autoTurn(room) {
   if (room.gameType === "blackjack") {
     player.stood = true;
     advanceBlackjackTurn(room);
-  } else if (room.gameType === "dice") {
+  } else if (room.gameType === "coin" || LUCK_GAMES.has(room.gameType)) {
     if (room.diceRolls[player.id] === undefined) {
-      room.diceRolls[player.id] = crypto.randomInt(1, 7);
-      player.dice = room.diceRolls[player.id];
+      const value = room.gameType === "coin"
+        ? randomCoinSide()
+        : rollGameValue(room.gameType);
+      room.diceRolls[player.id] = value;
+      player.dice = value;
     }
     const pending = room.playerList().filter((p) => room.diceRolls[p.id] === undefined);
     if (!pending.length) await finishDice(room);
@@ -1525,13 +1601,25 @@ function handleDurakAction(room, player, action, cardId) {
   return "Неизвестное действие";
 }
 
-function handleDiceAction(room, player, action) {
+function handleDiceAction(room, player, action, choice) {
   if (room.currentTurn !== player.id) return "Сейчас не ваш ход";
-  if (action !== "roll") return "Неизвестное действие";
-  if (room.diceRolls[player.id] !== undefined) return "Вы уже бросили";
-  const value = crypto.randomInt(1, 7);
-  room.diceRolls[player.id] = value;
-  player.dice = value;
+
+  if (room.gameType === "coin") {
+    const side = action === "heads" || action === "tails"
+      ? action
+      : (choice === "heads" || choice === "tails" ? choice : null);
+    if (!side) return "Выберите орёл или решку";
+    if (room.diceRolls[player.id] !== undefined) return "Вы уже сделали выбор";
+    room.diceRolls[player.id] = side;
+    player.dice = side;
+  } else {
+    if (action !== "roll") return "Неизвестное действие";
+    if (room.diceRolls[player.id] !== undefined) return "Вы уже бросили";
+    const value = rollGameValue(room.gameType);
+    room.diceRolls[player.id] = value;
+    player.dice = value;
+  }
+
   const pending = room.playerList().filter((p) => room.diceRolls[p.id] === undefined);
   if (!pending.length) {
     finishDice(room).catch((err) => console.error("finishDice:", err));
@@ -1597,10 +1685,7 @@ io.on("connection", (socket) => {
       } else {
         const gameType = GAME_TYPES.has(data.gameType) ? data.gameType : "blackjack";
         const bet = Math.min(MAX_BET, Math.max(MIN_BET, Number.parseInt(data.bet, 10) || 100));
-        const maxPlayers = Math.min(
-          MAX_PLAYERS,
-          Math.max(MIN_PLAYERS, Number.parseInt(data.maxPlayers, 10) || 4)
-        );
+        const maxPlayers = normalizeMaxPlayers(gameType, data.maxPlayers);
         const roomId = generateRoomId();
         room = new Room(roomId, { gameType, bet, maxPlayers, creatorId: userId });
         room.addPlayer(userId, name, true);
@@ -1706,6 +1791,7 @@ io.on("connection", (socket) => {
       room.attacker = null;
       room.defender = null;
       room.diceRolls = {};
+      room.coinFlip = null;
       for (const player of room.playerList()) {
         player.hand = [];
         player.score = 0;
@@ -1715,8 +1801,9 @@ io.on("connection", (socket) => {
         player.bet = 0;
         player.dice = null;
       }
-      await startRoom(room);
-      if (room.status === "waiting") {
+      const result = await startRoom(room);
+      if (!result.ok) {
+        emitError(socket, result.error);
         await saveRoom(room);
         broadcastRoom(room);
       }
@@ -1738,8 +1825,8 @@ io.on("connection", (socket) => {
         error = handleBlackjackAction(room, player, data.action);
       } else if (room.gameType === "durak") {
         error = handleDurakAction(room, player, data.action, data.cardId);
-      } else if (room.gameType === "dice") {
-        error = handleDiceAction(room, player, data.action);
+      } else if (room.gameType === "coin" || LUCK_GAMES.has(room.gameType)) {
+        error = handleDiceAction(room, player, data.action, data.side);
       }
       if (error) {
         emitError(socket, error);

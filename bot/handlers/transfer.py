@@ -42,7 +42,7 @@ async def transfer_start(msg: Message, state: FSMContext):
 
 @router.message(Transfer.target)
 async def transfer_target(msg: Message, state: FSMContext):
-    user = find_user(msg.text)
+    user = find_user(msg.text or "")
     if not user:
         await msg.answer("❌ Пользователь не найден. Укажите @username или ID.")
         return
@@ -66,8 +66,8 @@ async def transfer_amount(msg: Message, state: FSMContext):
         await msg.answer("Сумма должна быть больше нуля.")
         return
     data = await state.get_data()
-    await state.clear()
     if transfer(msg.from_user.id, data["target_id"], amount):
+        await state.clear()
         await msg.answer(
             f"✅ <b>Переведено!</b>\n\n<blockquote>Сумма: <b>{fmt(amount)}</b> 💰</blockquote>",
             reply_markup=main_kb(),

@@ -5,7 +5,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import Message
 
 import config
-from database import change_balance, create_withdrawal, get_user
+from database import change_balance, create_withdrawal, ensure_user, get_user
 from keyboards import BTN_WITHDRAW, cancel_kb, main_kb
 from utils import esc, fmt
 
@@ -37,9 +37,9 @@ def _validate_target(target: str) -> str | None:
     if not target:
         return "Введите номер карты или счёта."
     if target.isdigit():
-        if 16 <= len(target) <= 19:
+        if 16 <= len(target) <= 19 or len(target) == 20:
             return None
-        return "Номер карты должен содержать 16–19 цифр."
+        return "Номер карты должен содержать 16–19 цифр, а счёт — 20 цифр."
     if 6 <= len(target) <= 34:
         return None
     return "Номер счёта должен содержать 6–34 буквы или цифры."
@@ -67,7 +67,7 @@ async def withdraw_start(msg: Message, state: FSMContext):
     if not config.payments_enabled():
         await msg.answer(config.FUN_MODE_MESSAGE, reply_markup=main_kb())
         return
-    user = get_user(msg.from_user.id)
+    user = ensure_user(msg.from_user.id, msg.from_user.username, msg.from_user.first_name)
     bal = user["balance"] if user else 0
     if bal < config.WITHDRAW_MIN:
         await msg.answer(
@@ -96,7 +96,7 @@ async def withdraw_amount(msg: Message, state: FSMContext):
         await msg.answer("Введите сумму числом:")
         return
     amount = int(text)
-    user = get_user(msg.from_user.id)
+    user = ensure_user(msg.from_user.id, msg.from_user.username, msg.from_user.first_name)
     if amount < config.WITHDRAW_MIN:
         await msg.answer(f"Минимальная сумма вывода: <b>{fmt(config.WITHDRAW_MIN)}</b>")
         return

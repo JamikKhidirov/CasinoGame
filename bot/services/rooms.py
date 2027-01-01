@@ -111,12 +111,34 @@ class RoomManager:
         if not rid:
             return None
         room = self.rooms.get(rid)
-        if room and room.chat_id == chat_id:
+        if not room or room.status == "finished":
+            self.active.pop(user_id, None)
+            return None
+        if room.chat_id == chat_id:
             return room
         return None
 
     def is_active(self, user_id: int) -> bool:
-        return user_id in self.active
+        rid = self.active.get(user_id)
+        if not rid:
+            return False
+        room = self.rooms.get(rid)
+        if not room or room.status == "finished":
+            self.active.pop(user_id, None)
+            return False
+        return True
+
+    @staticmethod
+    def _cancel_task(task: asyncio.Task | None) -> None:
+        """Отменяет задачу, кроме текущей.
+
+        Если отменить задачу, внутри которой сейчас выполняется завершение игры
+        (например, ход бота или таймаут комнаты), CancelledError прервёт
+        finish_game/close_room до cleanup() — и игрок навсегда останется
+        «в активной игре». Поэтому текущую задачу не трогаем.
+        """
+        if task and task is not asyncio.current_task():
+            task.cancel()
 
     def cleanup(self, room: Room) -> None:
         self.rooms.pop(room.room_id, None)
@@ -147,6 +169,10 @@ class RoomManager:
 
     async def create_room(self, chat_id: int, user_id: int, username: str,
                           game_key: str, bet: int) -> tuple[Room | None, str | None]:
+        if game_key not in GAMES:
+            return None, "Неизвестная игра."
+        if bet <= 0:
+            return None, "Ставка должна быть больше нуля."
         if self.is_active(user_id):
             return None, "Вы уже участвуете в активной игре!"
         if self.currency == "points":
@@ -219,8 +245,8 @@ class RoomManager:
         room.players.append(user_id)
         room.names[user_id] = username
         self.active[user_id] = room.room_id
-        if room.join_task:
-            room.join_task.cancel()
+        self._cancel_task(room.join_task)
+        room.join_task = None
         room.status = "playing"
         room.turn = room.players[0]
         try:
@@ -295,8 +321,7 @@ class RoomManager:
         return f"@{esc(room.names.get(uid, str(uid)))}"
 
     async def schedule_move(self, room: Room) -> None:
-        if room.move_task:
-            room.move_task.cancel()
+        self._cancel_task(room.move_task)
         room.move_task = asyncio.create_task(self.move_timeout(room))
 
     async def move_timeout(self, room: Room) -> None:
@@ -376,8 +401,7 @@ class RoomManager:
                 await self.finish_game(room)
                 return
             room.turn = other
-            if room.move_task:
-                room.move_task.cancel()
+            self._cancel_task(room.move_task)
             if other == BOT_ID:
                 room.move_task = asyncio.create_task(self.bot_move_delay(room))
             else:
@@ -407,8 +431,7 @@ class RoomManager:
             return
 
         room.turn = other
-        if room.move_task:
-            room.move_task.cancel()
+        self._cancel_task(room.move_task)
         if other == BOT_ID:
             room.move_task = asyncio.create_task(self.bot_move_delay(room))
         else:
@@ -445,8 +468,8 @@ class RoomManager:
         if room.status != "playing":
             return
         room.status = "finished"
-        if room.move_task:
-            room.move_task.cancel()
+        self._cancel_task(room.move_task)
+        room.move_task = None
         g = GAMES[room.game_key]
         pot = room.bet * 2
         commission = int(pot * config.COMMISSION_PERCENT / 100)
@@ -505,11 +528,12 @@ class RoomManager:
                 self._record_stats(room, {w: ("win", prize - room.bet), l: ("lose", -room.bet)})
                 text += f"<blockquote>🏆 Победитель: <b>{self._name(room, w)}</b> +{self._prize_str(room, prize)}</blockquote>"
 
-        await self.update_game_message(room, text, None)
-        chat_id, msg_ids = room.chat_id, list(room.bot_msgs) + list(room.extra_msgs)
-        self.cleanup(room)
-        self._schedule_result_delete(chat_id, msg_ids)
-        return
+        try:
+            await self.update_game_message(room, text, None)
+        finally:
+            chat_id, msg_ids = room.chat_id, list(room.bot_msgs) + list(room.extra_msgs)
+            self.cleanup(room)
+            self._schedule_result_delete(chat_id, msg_ids)
 
     def _prize_str(self, room: Room, prize: int) -> str:
         return f"⭐ {fmt(prize)}" if room.points else fmt(prize)
@@ -518,8 +542,8 @@ class RoomManager:
         if room.status != "playing" or user_id not in room.players or user_id == BOT_ID:
             return False
         room.status = "finished"
-        if room.move_task:
-            room.move_task.cancel()
+        self._cancel_task(room.move_task)
+        room.move_task = None
         winner = self._opponent(room, user_id)
         room.winner_id = winner
         pot = room.bet * 2
@@ -531,10 +555,12 @@ class RoomManager:
             f"🏳️ <b>{self._name(room, user_id)}</b> сдался!\n"
             f"<blockquote>🏆 Победитель: <b>{self._name(room, winner)}</b> +{self._prize_str(room, prize)}</blockquote>"
         )
-        await self.update_game_message(room, text, None)
-        chat_id, msg_ids = room.chat_id, list(room.bot_msgs) + list(room.extra_msgs)
-        self.cleanup(room)
-        self._schedule_result_delete(chat_id, msg_ids)
+        try:
+            await self.update_game_message(room, text, None)
+        finally:
+            chat_id, msg_ids = room.chat_id, list(room.bot_msgs) + list(room.extra_msgs)
+            self.cleanup(room)
+            self._schedule_result_delete(chat_id, msg_ids)
         return True
 
     async def cancel_room(self, room: Room, user_id: int) -> tuple[bool, str | None]:
@@ -543,13 +569,15 @@ class RoomManager:
         if user_id != room.creator_id:
             return False, "Отменить комнату может только её создатель."
         room.status = "finished"
-        if room.join_task:
-            room.join_task.cancel()
+        self._cancel_task(room.join_task)
+        room.join_task = None
         room._refund(room.creator_id, room.bet, f"Комната отменена ({room.room_id})")
-        await self.delete_room_message(room)
-        m = await self.bot.send_message(room.chat_id, "🚫 Комната отменена создателем.")
-        self._schedule_result_delete(room.chat_id, [m.message_id])
-        self.cleanup(room)
+        try:
+            await self.delete_room_message(room)
+            m = await self.bot.send_message(room.chat_id, "🚫 Комната отменена создателем.")
+            self._schedule_result_delete(room.chat_id, [m.message_id])
+        finally:
+            self.cleanup(room)
         return True, None
 
     async def close_room(self, room: Room, reason: str) -> None:
@@ -557,16 +585,18 @@ class RoomManager:
         if room.status == "finished":
             return
         room.status = "finished"
-        if room.join_task:
-            room.join_task.cancel()
-        if room.move_task:
-            room.move_task.cancel()
+        self._cancel_task(room.join_task)
+        room.join_task = None
+        self._cancel_task(room.move_task)
+        room.move_task = None
         if len(room.players) == 1:
             room._refund(room.creator_id, room.bet, f"Комната удалена ({room.room_id})")
-        await self.delete_room_message(room)
-        m = await self.bot.send_message(room.chat_id, f"🚫 {reason}")
-        self._schedule_result_delete(room.chat_id, [m.message_id])
-        self.cleanup(room)
+        try:
+            await self.delete_room_message(room)
+            m = await self.bot.send_message(room.chat_id, f"🚫 {reason}")
+            self._schedule_result_delete(room.chat_id, [m.message_id])
+        finally:
+            self.cleanup(room)
 
     # ---------- вспомогательное ----------
 

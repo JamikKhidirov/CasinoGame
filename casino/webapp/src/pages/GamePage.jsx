@@ -2,16 +2,46 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 
 import { useApp } from "../context/AppContext.jsx";
-import { GAMES, OUTCOME, fmt, guestIdentity, playerName } from "../lib/format.js";
+import {
+  COIN_SIDES,
+  GAMES,
+  OUTCOME,
+  fmt,
+  gameValueLabel,
+  guestIdentity,
+  hasResult,
+  isLuckGame,
+  playerName,
+} from "../lib/format.js";
 import { getSocket } from "../lib/socket.js";
 
-function Card({ card, hidden }) {
+const DICE_FACES = { 1: "⚀", 2: "⚁", 3: "⚂", 4: "⚃", 5: "⚄", 6: "⚅" };
+
+const ACTION_LABELS = {
+  dice: "бросьте кубик",
+  dart: "бросьте дротик",
+  football: "ударьте по воротам",
+  basketball: "бросьте мяч",
+  bowling: "бросьте шар",
+  slot: "крутите барабаны",
+};
+
+const ROLL_LABELS = {
+  dice: "🎲 Бросить кубик",
+  dart: "🎯 Бросить дротик",
+  football: "⚽ Ударить по воротам",
+  basketball: "🏀 Бросить мяч",
+  bowling: "🎳 Бросить шар",
+  slot: "🎰 Крутить барабаны",
+};
+
+function Card({ card, hidden, className = "" }) {
   if (hidden || !card) {
-    return <div className="playing-card card-back">✦</div>;
+    return <div className={`playing-card card-back ${className}`}>✦</div>;
   }
   const red = card.suit === "♥" || card.suit === "♦";
   return (
-    <div className={`playing-card${red ? " red" : ""}`}>
+    <div className={`playing-card${red ? " red" : ""} ${className}`}>
       <span className="card-rank">{card.name}</span>
       <span className="card-suit">{card.suit}</span>
     </div>
@@ -31,8 +61,13 @@ function playerStatus(room, player) {
     if (room.defender === player.id) return "Отбивается";
     return "В игре";
   }
-  if (room.gameType === "dice") {
-    return player.dice ? `Выбросил ${player.dice}` : "Ждёт броска";
+  if (room.gameType === "coin") {
+    if (hasResult(player)) return `Выбор: ${gameValueLabel("coin", player.dice)}`;
+    return room.currentTurn === player.id && room.status === "playing" ? "Выбирает сторону" : "Ждёт выбора";
+  }
+  if (isLuckGame(room.gameType)) {
+    if (hasResult(player)) return `Результат: ${gameValueLabel(room.gameType, player.dice)}`;
+    return room.currentTurn === player.id && room.status === "playing" ? "Делает ход" : "Ждёт хода";
   }
   return "";
 }
@@ -83,6 +118,193 @@ function PlayersGrid({ room }) {
   );
 }
 
+function LuckResult({ gameType, value, active }) {
+  const has = value !== null && value !== undefined;
+  if (gameType === "coin") {
+    if (!has) {
+      return (
+        <div className={`coin-placeholder${active ? " waiting" : ""}`}>
+          <span>🪙</span>
+        </div>
+      );
+    }
+    const side = COIN_SIDES[value] || { label: value, icon: "🪙" };
+    return (
+      <div key={`${value}`} className={`coin-result ${value}`}>
+        <span className="coin-face anim-coin-flip">{side.icon}</span>
+        <span className="luck-value">{side.label}</span>
+      </div>
+    );
+  }
+
+  if (gameType === "dice") {
+    if (!has) {
+      return (
+        <div className={`luck-emoji waiting${active ? " active" : ""}`}>🎲</div>
+      );
+    }
+    return (
+      <div key={String(value)} className="luck-result dice-result">
+        <span className="die-face anim-dice-roll">{DICE_FACES[value] || "🎲"}</span>
+        <span className="luck-value">{value}</span>
+      </div>
+    );
+  }
+
+  const info = GAMES[gameType] || GAMES.dice;
+  if (!has) {
+    return (
+      <div className={`luck-emoji waiting${active ? " active" : ""}`}>{info.icon}</div>
+    );
+  }
+  return (
+    <div key={String(value)} className="luck-result">
+      <span className={`luck-emoji anim-${gameType}`}>{info.icon}</span>
+      <span className="luck-value">{gameValueLabel(gameType, value)}</span>
+    </div>
+  );
+}
+
+function LuckStage({ room, me, isMyTurn, actionBusy, act }) {
+  const info = GAMES[room.gameType] || GAMES.dice;
+  const myResult = hasResult(me);
+  const isCoin = room.gameType === "coin";
+
+  return (
+    <section className="card center-card luck-card">
+      <div className="luck-stage">
+        {room.players.map((player) => {
+          const isMe = player.id === room.yourId;
+          const active = room.currentTurn === player.id && room.status === "playing";
+          return (
+            <div
+              key={player.id}
+              className={`dice-lane luck-lane game-${room.gameType}${active ? " is-turn" : ""}${isMe ? " is-me" : ""}`}
+            >
+              <div className="luck-lane-head">
+                <span className="player-name">
+                  {isMe ? "🫵 " : ""}
+                  {player.name}
+                </span>
+              </div>
+              <LuckResult gameType={room.gameType} value={player.dice} active={active} />
+              <span className="muted small">{playerStatus(room, player)}</span>
+              {!player.isBot && player.balance !== undefined ? (
+                <span className="muted small">💳 {fmt(player.balance)}</span>
+              ) : null}
+            </div>
+          );
+        })}
+      </div>
+
+      {isCoin ? (
+        <div className="luck-controls">
+          {myResult ? (
+            <p className="muted small">
+              Ваш выбор: <strong>{gameValueLabel("coin", me.dice)}</strong>. Ждём остальных игроков…
+            </p>
+          ) : isMyTurn ? (
+            <>
+              <p className="muted small">Выберите сторону монетки:</p>
+              <div className="actions-row coin-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={actionBusy}
+                  onClick={() => act("pick", null, { side: "heads" })}
+                >
+                  🦅 Орёл
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary"
+                  disabled={actionBusy}
+                  onClick={() => act("pick", null, { side: "tails" })}
+                >
+                  🪙 Решка
+                </button>
+              </div>
+            </>
+          ) : (
+            <p className="muted small">Ход: {nameOf(room, room.currentTurn)}</p>
+          )}
+        </div>
+      ) : isMyTurn && !myResult ? (
+        <button
+          type="button"
+          className="btn btn-accent btn-roll"
+          disabled={actionBusy}
+          onClick={() => act("roll")}
+        >
+          {actionBusy ? <span className="spinner" /> : ROLL_LABELS[room.gameType] || `🎮 ${info.short}`}
+        </button>
+      ) : !myResult ? (
+        <p className="muted small">Ходит: {nameOf(room, room.currentTurn)}</p>
+      ) : (
+        <p className="muted small">Ждём остальных игроков…</p>
+      )}
+    </section>
+  );
+}
+
+function Confetti() {
+  const pieces = useMemo(
+    () => Array.from({ length: 30 }, (_, index) => ({
+      left: `${Math.random() * 100}%`,
+      delay: `${Math.random() * 0.7}s`,
+      duration: `${1.5 + Math.random() * 1.4}s`,
+      color: ["#60a5fa", "#a78bfa", "#f472b6", "#34d399", "#fbbf24"][index % 5],
+      rotate: `${Math.random() * 360}deg`,
+    })),
+    []
+  );
+  return (
+    <div className="confetti" aria-hidden="true">
+      {pieces.map((piece, index) => (
+        <span key={index} style={piece} />
+      ))}
+    </div>
+  );
+}
+
+function resultDetail(room, player, result) {
+  if (room.gameType === "blackjack") return `Очки: ${result.score ?? player.score ?? "—"}`;
+  if (room.gameType === "durak") return `Карт осталось: ${result.cardsLeft ?? player.handCount ?? 0}`;
+  if (room.gameType === "coin") {
+    const pick = result.dice ?? player.dice;
+    return `Выбор: ${gameValueLabel("coin", pick)} · Выпало: ${gameValueLabel("coin", room.coinFlip)}`;
+  }
+  const value = result.dice ?? player.dice;
+  return `Результат: ${gameValueLabel(room.gameType, value)}`;
+}
+
+function statusLine(room) {
+  const isMyTurn = room.currentTurn === room.yourId && room.status === "playing";
+  if (room.gameType === "blackjack") {
+    return isMyTurn
+      ? "Ваш ход: возьмите карту или остановитесь"
+      : `Ход игрока: ${nameOf(room, room.currentTurn)}`;
+  }
+  if (room.gameType === "durak") {
+    if (!isMyTurn) return `Ход: ${nameOf(room, room.currentTurn)}`;
+    return room.attacker === room.yourId
+      ? "Ваш ход — атакуйте или подкидывайте карты"
+      : "Ваш ход — отбивайтесь картой или возьмите карты";
+  }
+  if (room.gameType === "coin") {
+    return isMyTurn ? "Ваш ход: выберите орёл или решку" : `Выбирает: ${nameOf(room, room.currentTurn)}`;
+  }
+  return isMyTurn
+    ? `Ваш ход — ${ACTION_LABELS[room.gameType] || "сделайте ход"}`
+    : `Ходит: ${nameOf(room, room.currentTurn)}`;
+}
+
+function cardBeats(card, target, trumpSuit) {
+  if (!card || !target) return false;
+  if (card.suit === target.suit) return card.value > target.value;
+  return card.suit === trumpSuit && target.suit !== trumpSuit;
+}
+
 export default function GamePage() {
   const { token, user, notify, refresh } = useApp();
   const navigate = useNavigate();
@@ -96,7 +318,6 @@ export default function GamePage() {
 
   const [room, setRoom] = useState(null);
   const [balance, setBalance] = useState(user?.balance ?? 0);
-  const [joined, setJoined] = useState(false);
   const [fatal, setFatal] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const myIdRef = useRef(null);
@@ -105,15 +326,25 @@ export default function GamePage() {
     if (user) setBalance(user.balance);
   }, [user]);
 
+  // Любое обновление комнаты снимает блокировку кнопок — иначе после
+  // первого хода в «Дураке» кнопки «Бито»/«Взять» оставались неактивными.
+  useEffect(() => {
+    setActionBusy(false);
+  }, [room]);
+
   useEffect(() => {
     if (!roomIdParam) {
       setFatal("Комната не выбрана");
       return undefined;
     }
+    setFatal("");
+    setRoom(null);
     const socket = getSocket();
     let alive = true;
+    let hasJoined = false;
 
     const join = () => {
+      if (!alive) return;
       socket.emit("join", {
         sessionToken: token || undefined,
         userId: guest.id,
@@ -136,7 +367,7 @@ export default function GamePage() {
 
     const onJoined = () => {
       if (!alive) return;
-      setJoined(true);
+      hasJoined = true;
       refresh();
     };
 
@@ -145,7 +376,7 @@ export default function GamePage() {
       const message = data?.message || "Ошибка";
       notify(message, "error");
       setActionBusy(false);
-      if (!joined && /не найдена|началась|переполнена/i.test(message)) {
+      if (!hasJoined && /не найдена|началась|переполнена/i.test(message)) {
         setFatal(message);
       }
     };
@@ -165,7 +396,6 @@ export default function GamePage() {
     const onDisconnect = () => notify("Соединение потеряно. Переподключаемся…", "error");
     const onReconnect = () => {
       notify("Соединение восстановлено", "success");
-      join();
     };
 
     socket.on("roomUpdated", onRoom);
@@ -198,9 +428,12 @@ export default function GamePage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [roomIdParam, token, name, guest.id]);
 
-  const act = (action, cardId) => {
+  const act = (action, cardId, extra) => {
     setActionBusy(true);
-    getSocket().emit("playerAction", cardId ? { action, cardId } : { action });
+    const payload = { action };
+    if (cardId) payload.cardId = cardId;
+    if (extra) Object.assign(payload, extra);
+    getSocket().emit("playerAction", payload);
   };
 
   const leave = () => {
@@ -243,9 +476,14 @@ export default function GamePage() {
   const me = room.players.find((player) => player.id === room.yourId);
   const isCreator = room.creatorId === room.yourId;
   const isMyTurn = room.currentTurn === room.yourId && room.status === "playing";
+  const luck = isLuckGame(room.gameType);
+  const won = room.status === "finished"
+    && room.winner?.includes(room.yourId)
+    && room.results?.[room.yourId]?.outcome === "win";
 
   return (
     <div className="game-screen">
+      {won ? <Confetti /> : null}
       <div className="game-topbar card">
         <button type="button" className="icon-btn" onClick={leave} title="Выйти из комнаты">
           ←
@@ -267,9 +505,9 @@ export default function GamePage() {
 
       {room.status === "waiting" ? (
         <section className="card center-card">
-          <span className="hero-emoji">{info.icon}</span>
+          <span className={`hero-emoji game-hero-${room.gameType}`}>{info.icon}</span>
           <h2>Ожидание игроков</h2>
-          <p className="muted small">Отправьте другу код комнаты — он сможет присоединиться.</p>
+          <p className="muted small">{info.desc}</p>
           <div className="room-code">{room.id}</div>
 
           <div className="waiting-players">
@@ -290,6 +528,11 @@ export default function GamePage() {
                   ? "Нужно минимум 2 игрока: позовите друга по коду или добавьте бота."
                   : "Можно начинать или добавить ещё бота."}
           </p>
+
+          <details className="rules-box">
+            <summary>Правила игры</summary>
+            <p className="muted small">{info.rules}</p>
+          </details>
 
           <div className="actions-row">
             {isCreator ? (
@@ -321,33 +564,22 @@ export default function GamePage() {
 
       {room.status === "playing" ? (
         <>
-          <section className="card status-card">
-            <strong>
-              {room.gameType === "blackjack"
-                ? isMyTurn
-                  ? "Ваш ход: возьмите карту или остановитесь"
-                  : `Ход игрока: ${nameOf(room, room.currentTurn)}`
-                : null}
-              {room.gameType === "dice"
-                ? isMyTurn
-                  ? "Ваш бросок!"
-                  : `Бросает: ${nameOf(room, room.currentTurn)}`
-                : null}
-              {room.gameType === "durak"
-                ? isMyTurn
-                  ? "Ваш ход"
-                  : `Ход: ${nameOf(room, room.currentTurn)}`
-                : null}
-            </strong>
+          <section className={`card status-card${isMyTurn ? " is-my-turn" : ""}`}>
+            <strong>{statusLine(room)}</strong>
             {room.gameType === "blackjack" && me ? (
               <span className="muted"> · Ваши очки: {me.score ?? "—"}</span>
             ) : null}
-            {room.gameType === "dice" && me?.dice ? (
+            {room.gameType === "dice" && hasResult(me) && me ? (
               <span className="muted"> · Вы выбросили {me.dice}</span>
+            ) : null}
+            {room.gameType === "coin" && me && hasResult(me) ? (
+              <span className="muted"> · Ваш выбор: {gameValueLabel("coin", me.dice)}</span>
             ) : null}
           </section>
 
-          <PlayersGrid room={room} />
+          {room.gameType === "blackjack" || room.gameType === "durak" ? (
+            <PlayersGrid room={room} />
+          ) : null}
 
           {room.gameType === "blackjack" && isMyTurn ? (
             <div className="actions-row sticky-actions">
@@ -360,20 +592,14 @@ export default function GamePage() {
             </div>
           ) : null}
 
-          {room.gameType === "dice" ? (
-            <section className="card center-card">
-              <DiceStage room={room} />
-              {isMyTurn && !me?.dice ? (
-                <button
-                  type="button"
-                  className="btn btn-accent"
-                  disabled={actionBusy}
-                  onClick={() => act("roll")}
-                >
-                  {actionBusy ? <span className="spinner" /> : "🎲 Бросить кубик"}
-                </button>
-              ) : null}
-            </section>
+          {luck ? (
+            <LuckStage
+              room={room}
+              me={me}
+              isMyTurn={isMyTurn}
+              actionBusy={actionBusy}
+              act={act}
+            />
           ) : null}
 
           {room.gameType === "durak" ? (
@@ -390,34 +616,41 @@ export default function GamePage() {
       ) : null}
 
       {room.status === "finished" ? (
-        <section className="card center-card">
-          <span className="hero-emoji">
-            {room.winner?.length === 0 ? "🤝" : room.winner?.includes(room.yourId) ? "🏆" : "💔"}
+        <section className="card center-card result-card">
+          <span className={`hero-emoji result-emoji${won ? " win-bounce" : ""}`}>
+            {room.winner?.length === 0 ? "🤝" : won || room.winner?.includes(room.yourId) ? "🏆" : "💔"}
           </span>
-          <h2>
+          <h2 className={won ? "gradient-text" : ""}>
             {!room.winner?.length
               ? "Ничья"
-              : room.winner.includes(room.yourId)
+              : won
                 ? "Вы победили!"
-                : `Победил: ${room.winner.map((id) => nameOf(room, id)).join(", ")}`}
+                : room.winner.includes(room.yourId)
+                  ? "Ничья — банк разделён"
+                  : `Победил: ${room.winner.map((id) => nameOf(room, id)).join(", ")}`}
           </h2>
+          {room.gameType === "coin" && room.coinFlip ? (
+            <p className="muted small coin-flip-line">
+              Монетка: <strong>{gameValueLabel("coin", room.coinFlip)}</strong>
+            </p>
+          ) : null}
 
           <div className="results-list">
-            {room.players.map((player) => {
+            {room.players.map((player, index) => {
               const result = room.results?.[player.id] || {};
               const outcome = result.outcome || "tie";
               const amount = Number(result.amount || 0);
-              let detail = "";
-              if (room.gameType === "blackjack") detail = `Очки: ${result.score ?? player.score ?? "—"}`;
-              if (room.gameType === "dice") detail = `Кубик: ${result.dice ?? player.dice ?? "—"}`;
-              if (room.gameType === "durak") detail = `Карт осталось: ${result.cardsLeft ?? player.handCount ?? 0}`;
               return (
-                <div key={player.id} className={`result-row ${outcome}`}>
+                <div
+                  key={player.id}
+                  className={`result-row ${outcome}`}
+                  style={{ animationDelay: `${index * 0.07}s` }}
+                >
                   <span>
                     {player.name}
                     {player.id === room.yourId ? " (вы)" : ""}
                   </span>
-                  <span className="muted">{detail}</span>
+                  <span className="muted">{resultDetail(room, player, result)}</span>
                   <strong className={amount > 0 ? "green" : amount < 0 ? "red" : ""}>
                     {OUTCOME[outcome] || "Возврат"}
                     {outcome === "bot" ? "" : ` ${amount > 0 ? "+" : ""}${fmt(amount)}`}
@@ -443,37 +676,41 @@ export default function GamePage() {
   );
 }
 
-function DiceStage({ room }) {
-  return (
-    <div className="dice-stage">
-      {room.players.map((player) => (
-        <div
-          key={player.id}
-          className={`dice-lane${room.currentTurn === player.id && room.status === "playing" ? " is-turn" : ""}`}
-        >
-          <div className={`die${player.dice ? " rolled" : ""}`}>{player.dice || "?"}</div>
-          <span className="muted small">{player.name}</span>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 function DurakBoard({ room, me, isMyTurn, actionBusy, act, notify }) {
   const isAttacker = room.attacker === room.yourId;
   const isDefender = room.defender === room.yourId;
   const undefended = (room.table || []).some((pair) => !pair.defend);
+  const undefendedPair = (room.table || []).find((pair) => !pair.defend);
   const trump = room.trump ? `${room.trump.name}${room.trump.suit}` : "—";
   const trumpRed = room.trump && ["♥", "♦"].includes(room.trump.suit);
+
+  const ranks = new Set();
+  for (const pair of room.table || []) {
+    if (pair.attack) ranks.add(pair.attack.name);
+    if (pair.defend) ranks.add(pair.defend.name);
+  }
+
+  const canPlay = (card) => {
+    if (!isMyTurn) return false;
+    if (isAttacker) {
+      if ((room.table || []).length >= 6) return false;
+      return ranks.size ? ranks.has(card.name) : true;
+    }
+    if (isDefender) {
+      if (!undefendedPair) return false;
+      return cardBeats(card, undefendedPair.attack, room.trump?.suit);
+    }
+    return false;
+  };
 
   const hint = !isMyTurn
     ? `Ход: ${nameOf(room, room.currentTurn)}`
     : isAttacker
       ? (room.table || []).length
-        ? "Выберите карту того же достоинства или нажмите «Бито»"
+        ? "Подкиньте карту того же достоинства или нажмите «Бито»"
         : "Выберите карту для атаки"
       : isDefender
-        ? "Выберите карту, чтобы отбиться, или возьмите карты"
+        ? "Побейте карту подходящей картой или возьмите"
         : "";
 
   const onCard = (cardId) => {
@@ -523,18 +760,22 @@ function DurakBoard({ room, me, isMyTurn, actionBusy, act, notify }) {
           <h2>🃏 Ваши карты</h2>
           <span className="muted small">{hint}</span>
         </div>
-        <div className="cards-row">
-          {(me?.hand || []).map((card) => (
-            <button
-              key={card.id}
-              type="button"
-              className="card-button"
-              onClick={() => onCard(card.id)}
-              aria-label={`${card.name}${card.suit}`}
-            >
-              <Card card={card} />
-            </button>
-          ))}
+        <div className="cards-row hand-row">
+          {(me?.hand || []).map((card) => {
+            const playable = canPlay(card);
+            return (
+              <button
+                key={card.id}
+                type="button"
+                className={`card-button${playable ? " is-playable" : ""}`}
+                onClick={() => onCard(card.id)}
+                disabled={!playable}
+                aria-label={`${card.name}${card.suit}`}
+              >
+                <Card card={card} />
+              </button>
+            );
+          })}
           {!me?.hand?.length ? <span className="muted small">Карт нет</span> : null}
         </div>
 

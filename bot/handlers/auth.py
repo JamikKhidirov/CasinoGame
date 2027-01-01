@@ -21,9 +21,14 @@ router = Router()
 LOGIN_CODE_MINUTES = 15
 
 
+def _site_url() -> str:
+    """Актуальный адрес сайта (WEB_URL / DOMAIN / автоопределение)."""
+    return (config.get_web_url() or "").rstrip("/")
+
+
 def _site_kb(path: str = "/") -> InlineKeyboardMarkup | None:
     """Кнопка «Открыть сайт» — только если адрес реально доступен игроку."""
-    url = (config.WEB_URL or "").rstrip("/")
+    url = _site_url()
     if not url.startswith(("http://", "https://")):
         return None
     host = url.split("//", 1)[-1].split("/", 1)[0].split(":", 1)[0].lower()
@@ -44,8 +49,15 @@ async def send_login_code(msg: Message) -> None:
         msg.from_user.first_name,
     )
     minutes = max(1, round((expires_at - time.time()) / 60))
+    site = _site_url()
+    site_line = (
+        f"🌐 Ссылка на сайт: <a href=\"{esc(site)}\">{esc(site)}</a>\n\n"
+        if site.startswith(("http://", "https://"))
+        else ""
+    )
     text = (
         f"🌐 <b>Вход на сайт</b>\n\n"
+        f"{site_line}"
         f"Ваш код:\n<code>{code}</code>\n\n"
         f"<blockquote>"
         f"🆔 ID игрока: <code>{user['id']}</code>\n"
@@ -100,7 +112,7 @@ async def send_admin_login_code(msg: Message, from_user=None) -> None:
         kind="admin",
     )
     minutes = max(1, round((expires_at - time.time()) / 60))
-    site = (config.WEB_URL or "").rstrip("/")
+    site = _site_url()
     await msg.answer(
         f"🛠 <b>Вход в веб-админку</b>\n\n"
         f"Код:\n<code>{code}</code>\n\n"

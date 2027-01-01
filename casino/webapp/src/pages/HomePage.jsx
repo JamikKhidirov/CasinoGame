@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 
 import { useApp } from "../context/AppContext.jsx";
 import { api } from "../lib/api.js";
 import { GAMES, STATUS, fmt, guestIdentity, playerName, saveGuestName } from "../lib/format.js";
 import { getSocket } from "../lib/socket.js";
+
+const BET_PRESETS = [10, 50, 100, 500, 1000];
 
 function RoomCard({ room, onJoin }) {
   const info = GAMES[room.gameType] || GAMES.blackjack;
@@ -21,6 +23,7 @@ function RoomCard({ room, onJoin }) {
         <span>
           👥 {room.players.length}/{room.maxPlayers}
         </span>
+        <span className="room-join-hint">Войти →</span>
       </div>
       <div className="room-players">
         {room.players.map((player) => (
@@ -132,15 +135,24 @@ export default function HomePage() {
   const location = useLocation();
   const guest = useMemo(() => guestIdentity(), []);
   const [name, setName] = useState(user ? playerName(user) : guest.name);
+  const [selectedGame, setSelectedGame] = useState("blackjack");
   const [bet, setBet] = useState(100);
   const [maxPlayers, setMaxPlayers] = useState(2);
   const [rooms, setRooms] = useState([]);
+  const [roomsLoading, setRoomsLoading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [joinCode, setJoinCode] = useState("");
+
+  const game = GAMES[selectedGame] || GAMES.blackjack;
+  const maxAllowedPlayers = game.maxPlayers || 4;
 
   useEffect(() => {
     if (user) setName(playerName(user));
   }, [user]);
+
+  useEffect(() => {
+    setMaxPlayers((current) => Math.min(current || 2, maxAllowedPlayers));
+  }, [maxAllowedPlayers]);
 
   // Переход по ссылке «Войти» с другой страницы: /#account
   useEffect(() => {
@@ -149,23 +161,23 @@ export default function HomePage() {
     if (node) node.scrollIntoView({ behavior: "smooth", block: "start" });
   }, [location.hash, user]);
 
-  useEffect(() => {
-    let alive = true;
-    const load = async () => {
-      try {
-        const data = await api.anon("/api/rooms");
-        if (alive) setRooms(Array.isArray(data) ? data : []);
-      } catch {
-        /* сервер перезапускается */
-      }
-    };
-    load();
-    const timer = setInterval(load, 5000);
-    return () => {
-      alive = false;
-      clearInterval(timer);
-    };
+  const loadRooms = useCallback(async () => {
+    setRoomsLoading(true);
+    try {
+      const data = await api.anon("/api/rooms");
+      setRooms(Array.isArray(data) ? data : []);
+    } catch {
+      /* сервер перезапускается */
+    } finally {
+      setRoomsLoading(false);
+    }
   }, []);
+
+  useEffect(() => {
+    loadRooms();
+    const timer = setInterval(loadRooms, 5000);
+    return () => clearInterval(timer);
+  }, [loadRooms]);
 
   useEffect(() => {
     const socket = getSocket();
@@ -174,11 +186,17 @@ export default function HomePage() {
       setBusy(false);
       notify(data?.message || "Ошибка", "error");
     };
+    const onConnectError = () => {
+      setBusy(false);
+      notify("Нет соединения с сервером. Попробуйте ещё раз.", "error");
+    };
     socket.on("joined", onJoined);
     socket.on("error", onError);
+    socket.on("connect_error", onConnectError);
     return () => {
       socket.off("joined", onJoined);
       socket.off("error", onError);
+      socket.off("connect_error", onConnectError);
     };
   }, [navigate, notify]);
 
@@ -188,16 +206,22 @@ export default function HomePage() {
     return value;
   };
 
-  const createRoom = (gameType) => {
+  const createRoom = () => {
     if (busy) return;
+    const socket = getSocket();
+    if (!socket.connected) {
+      socket.connect();
+      notify("Подключаемся к серверу — попробуйте ещё раз через секунду", "info");
+      return;
+    }
     setBusy(true);
-    getSocket().emit("join", {
+    socket.emit("join", {
       sessionToken: token || undefined,
       userId: guest.id,
       userName: displayName(),
-      gameType,
+      gameType: selectedGame,
       bet: Math.max(1, Number(bet) || 100),
-      maxPlayers: Math.min(4, Math.max(2, Number(maxPlayers) || 2)),
+      maxPlayers: Math.min(maxAllowedPlayers, Math.max(2, Number(maxPlayers) || 2)),
     });
   };
 
@@ -208,8 +232,14 @@ export default function HomePage() {
       notify("Введите код комнаты", "error");
       return;
     }
+    const socket = getSocket();
+    if (!socket.connected) {
+      socket.connect();
+      notify("Подключаемся к серверу — попробуйте ещё раз через секунду", "info");
+      return;
+    }
     setBusy(true);
-    getSocket().emit("join", {
+    socket.emit("join", {
       sessionToken: token || undefined,
       userId: guest.id,
       userName: displayName(),
@@ -237,20 +267,37 @@ export default function HomePage() {
       <section className="card">
         <div className="section-title">
           <h2>🎲 Новая игра</h2>
+          <span className="muted small">Выберите игру и настройте стол</span>
         </div>
+
         <div className="game-buttons">
-          {Object.entries(GAMES).map(([key, game]) => (
+          {Object.entries(GAMES).map(([key, item]) => (
             <button
               key={key}
               type="button"
-              className={`game-button game-${key}`}
+              className={`game-button game-${key}${selectedGame === key ? " is-selected" : ""}`}
               disabled={busy}
-              onClick={() => createRoom(key)}
+              onClick={() => setSelectedGame(key)}
+              aria-pressed={selectedGame === key}
             >
-              <span className="game-icon">{game.icon}</span>
-              <span>{game.title}</span>
+              <span className="game-icon">{item.icon}</span>
+              <span className="game-button-text">
+                <strong>{item.title}</strong>
+                <span className="muted small">{item.desc}</span>
+              </span>
+              {selectedGame === key ? <span className="game-check">✓</span> : null}
             </button>
           ))}
+        </div>
+
+        <div className="selected-game-box">
+          <div className="selected-game-head">
+            <span className={`selected-game-icon game-${selectedGame}`}>{game.icon}</span>
+            <div>
+              <strong>{game.title}</strong>
+              <p className="muted small">{game.rules}</p>
+            </div>
+          </div>
         </div>
 
         <div className="fields-grid">
@@ -281,12 +328,38 @@ export default function HomePage() {
               value={maxPlayers}
               onChange={(event) => setMaxPlayers(event.target.value)}
             >
-              <option value={2}>2</option>
-              <option value={3}>3</option>
-              <option value={4}>4</option>
+              {Array.from({ length: Math.max(1, maxAllowedPlayers - 1) }, (_, index) => index + 2).map(
+                (count) => (
+                  <option key={count} value={count}>
+                    {count}
+                  </option>
+                )
+              )}
             </select>
           </label>
         </div>
+
+        <div className="preset-row bet-presets">
+          {BET_PRESETS.map((value) => (
+            <button
+              key={value}
+              type="button"
+              className={`preset${Number(bet) === value ? " is-active" : ""}`}
+              onClick={() => setBet(value)}
+            >
+              {fmt(value)}
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-primary create-game-btn"
+          disabled={busy}
+          onClick={createRoom}
+        >
+          {busy ? <span className="spinner" /> : `${game.icon} Создать комнату · ${game.short}`}
+        </button>
         <p className="muted small">
           Внутри комнаты можно нажать «🤖 Добавить бота» и играть одному.
         </p>
@@ -297,8 +370,8 @@ export default function HomePage() {
       <section className="card">
         <div className="section-title">
           <h2>🔥 Активные комнаты</h2>
-          <button type="button" className="btn btn-ghost btn-small" onClick={() => window.location.reload()}>
-            Обновить
+          <button type="button" className="btn btn-ghost btn-small" onClick={loadRooms} disabled={roomsLoading}>
+            {roomsLoading ? <span className="spinner" /> : "Обновить"}
           </button>
         </div>
         {openRooms.length ? (
@@ -324,7 +397,7 @@ export default function HomePage() {
           }}
         >
           <input
-            className="input"
+            className="input code-input"
             value={joinCode}
             onChange={(event) => setJoinCode(event.target.value.toUpperCase())}
             placeholder="Код комнаты, например A1B2C3"

@@ -294,11 +294,11 @@ def pay_referral_bonus(referrer_id: int, referred_id: int, amount: int) -> None:
     """Начисляет бонус рефереру за первую ставку приглашённого."""
     with _lock:
         conn = _get_conn()
-        already = conn.execute(
-            "SELECT 1 FROM referrals WHERE referrer_id=? AND referred_id=? AND bonus_paid=1",
+        pending = conn.execute(
+            "SELECT 1 FROM referrals WHERE referrer_id=? AND referred_id=? AND bonus_paid=0",
             (referrer_id, referred_id),
         ).fetchone()
-        if already:
+        if not pending:
             return
         add_balance(referrer_id, amount, "referral", f"Бонус за приглашение {referred_id}")
         conn.execute(
@@ -465,13 +465,13 @@ def claim_promocode(code: str, user_id: int) -> str:
         pc = conn.execute("SELECT * FROM promocodes WHERE code=?", (code,)).fetchone()
         if pc is None:
             return "not_found"
-        if pc["used_count"] >= pc["max_uses"]:
-            return "exhausted"
         used = conn.execute(
             "SELECT 1 FROM promo_uses WHERE code=? AND user_id=?", (code, user_id)
         ).fetchone()
         if used:
             return "already"
+        if pc["used_count"] >= pc["max_uses"]:
+            return "exhausted"
         conn.execute(
             "INSERT INTO promo_uses (code, user_id, created_at) VALUES (?, ?, ?)",
             (code, user_id, int(time.time())),
@@ -642,6 +642,8 @@ def get_user_withdrawals(user_id: int, limit: int = 10) -> list[dict]:
 def resolve_withdrawal(wid: int, status: str, admin_id: int) -> dict | None:
     """При approve средства остаются списанными (выплачены).
     При reject сумма возвращается на баланс."""
+    if status not in ("approved", "rejected"):
+        return None
     with _lock:
         conn = _get_conn()
         row = conn.execute(
@@ -728,10 +730,13 @@ def resolve_deposit(did: int, approved: bool, admin_id: int) -> dict | None:
 # ============ Переводы ============
 
 def transfer(sender_id: int, receiver_id: int, amount: int) -> bool:
+    if amount <= 0 or sender_id == receiver_id:
+        return False
     with _lock:
         conn = _get_conn()
         row = conn.execute("SELECT balance FROM users WHERE id=?", (sender_id,)).fetchone()
-        if row is None or row["balance"] < amount:
+        receiver = conn.execute("SELECT 1 FROM users WHERE id=?", (receiver_id,)).fetchone()
+        if row is None or receiver is None or row["balance"] < amount:
             return False
         ts = int(time.time())
         conn.execute("UPDATE users SET balance = balance - ? WHERE id=?", (amount, sender_id))

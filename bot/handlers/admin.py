@@ -172,7 +172,6 @@ async def admin_set_value(msg: Message, state: FSMContext):
         await msg.answer("Введите значение!")
         return
     data = await state.get_data()
-    await state.clear()
     key = data["key"]
     label, default = config.SETTINGS[key]
     if isinstance(default, str):
@@ -183,10 +182,11 @@ async def admin_set_value(msg: Message, state: FSMContext):
                 await msg.answer("Введите business (бизнес) или fun (развлечение).")
                 return
     else:
-        if not text.lstrip("-").isdigit():
+        if not text.lstrip("-").isdigit() or text == "-":
             await msg.answer("Введите целое число!")
             return
         value = int(text)
+    await state.clear()
     set_setting(key, str(value))
     setattr(config, key, value)
     await msg.answer(
@@ -279,7 +279,7 @@ async def admin_deposit_start(cb: CallbackQuery, state: FSMContext):
 
 @router.message(AdminDeposit.target)
 async def admin_deposit_target(msg: Message, state: FSMContext):
-    user = find_user(msg.text)
+    user = find_user(msg.text or "")
     if not user:
         await msg.answer("❌ Пользователь не найден. Проверьте ID или @username.")
         return
@@ -294,7 +294,7 @@ async def admin_deposit_target(msg: Message, state: FSMContext):
 
 @router.message(AdminDeposit.amount)
 async def admin_deposit_amount(msg: Message, state: FSMContext):
-    text = msg.text.strip()
+    text = (msg.text or "").strip()
     if not text.lstrip("-").isdigit() or text in ("-", ""):
         await msg.answer("Введите число (можно с минусом для списания).")
         return
@@ -306,6 +306,9 @@ async def admin_deposit_amount(msg: Message, state: FSMContext):
     else:
         new_bal = add_balance(data["target_id"], amount, "withdraw", "Списание баланса", admin_id=msg.from_user.id)
     user = get_user(data["target_id"])
+    if not user:
+        await msg.answer("❌ Пользователь не найден.", reply_markup=admin_back_kb())
+        return
     name = f"@{esc(user['username'])}" if user.get("username") else f"<code>{user['id']}</code>"
     await msg.answer(
         f"✅ Баланс игрока {name} изменён на <b>{amount:+}</b>.\n"
@@ -413,7 +416,7 @@ async def admin_promo_start(cb: CallbackQuery, state: FSMContext):
 
 @router.message(AdminPromo.code)
 async def admin_promo_code(msg: Message, state: FSMContext):
-    code = msg.text.strip().upper()
+    code = (msg.text or "").strip().upper()
     if not code or code.lower() == "авто":
         code = "".join(random.choices(string.ascii_uppercase + string.digits, k=8))
     await state.update_data(code=code)
@@ -423,7 +426,7 @@ async def admin_promo_code(msg: Message, state: FSMContext):
 
 @router.message(AdminPromo.amount)
 async def admin_promo_amount(msg: Message, state: FSMContext):
-    text = msg.text.strip()
+    text = (msg.text or "").strip()
     if not text.isdigit():
         await msg.answer("Введите число!")
         return
@@ -434,7 +437,7 @@ async def admin_promo_amount(msg: Message, state: FSMContext):
 
 @router.message(AdminPromo.max_uses)
 async def admin_promo_max_uses(msg: Message, state: FSMContext):
-    text = msg.text.strip()
+    text = (msg.text or "").strip()
     if not text.isdigit():
         await msg.answer("Введите число!")
         return
