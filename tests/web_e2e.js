@@ -104,7 +104,8 @@ async function startServer() {
 
 function connectClient(userId, name) {
   const socket = io(BASE, { transports: ["websocket"], reconnection: false, forceNew: true });
-  const client = { socket, userId, name, state: null, errors: [] };
+  // Сервер приводит ID к числу, поэтому и в тестах храним его числом.
+  const client = { socket, userId: Number(userId), name, state: null, errors: [] };
   socket.on("roomUpdated", (state) => { client.state = state; });
   socket.on("error", (data) => { client.errors.push(data && data.message); });
   socket.on("gameFinished", (payload) => { client.finished = payload; });
@@ -115,7 +116,10 @@ function act(client, action, cardId) {
   client.socket.emit("playerAction", cardId ? { action, cardId } : { action });
 }
 
-async function createRoom(host, guest, gameType, bet = 100) {
+async function createRoomMulti(clients, gameType, bet = 100, maxPlayers = 2) {
+  const [host, ...others] = clients;
+  for (const client of clients) client.state = null;
+
   const hostJoined = once(host.socket, "joined");
   const hostStarted = once(host.socket, "gameStarted");
   host.socket.emit("join", {
@@ -123,19 +127,31 @@ async function createRoom(host, guest, gameType, bet = 100) {
     userName: host.name,
     gameType,
     bet,
-    maxPlayers: 2,
+    maxPlayers,
   });
   const joined = await hostJoined;
   const roomId = joined.roomId;
 
-  const guestJoined = once(guest.socket, "joined");
-  guest.socket.emit("join", { userId: guest.userId, userName: guest.name, roomId });
-  await guestJoined;
+  for (let i = 0; i < others.length; i += 1) {
+    const client = others[i];
+    const isLast = i === others.length - 1;
+    const statePromise = isLast
+      ? waitForState(host, (s) => s.players.length === clients.length)
+      : null;
+    const guestJoined = once(client.socket, "joined");
+    client.socket.emit("join", { userId: client.userId, userName: client.name, roomId });
+    await guestJoined;
+    if (statePromise) await statePromise;
+  }
 
-  await waitForState(guest, (s) => s.players.length === 2);
   host.socket.emit("startGame");
   await hostStarted;
+  await sleep(120);
   return roomId;
+}
+
+async function createRoom(host, guest, gameType, bet = 100) {
+  return createRoomMulti([host, guest], gameType, bet, 2);
 }
 
 /* ------------------------------- Кости ------------------------------ */
@@ -459,6 +475,504 @@ async function testCoin(host, guest) {
     "монетка: нет ошибок у клиентов",
     JSON.stringify([...host.errors, ...guest.errors])
   );
+}
+
+/* ------------------------------ Дурак 3 игрока --------------------- */
+async function testDurakThree(host, guest, third) {
+  console.log("ДУРАК НА ТРОИХ");
+  const clients = [host, guest, third];
+  await createRoomMulti(clients, "durak", 10, 3);
+  await sleep(220);
+
+  const finished = Promise.all(
+    clients.map((client) => once(client.socket, "gameFinished", 70000))
+  );
+
+  let tossed = false;
+  let tossAttempts = 0;
+  let lastSignature = "";
+
+  for (let step = 0; step < 900; step += 1) {
+    const room = host.state;
+    if (!room || room.status !== "playing") break;
+
+    const signature = JSON.stringify({
+      t: room.table,
+      a: room.attacker,
+      d: room.defender,
+      turn: room.currentTurn,
+      hands: room.players.map((p) => p.handCount),
+    });
+    if (signature === lastSignature) {
+      await sleep(110);
+      continue;
+    }
+    lastSignature = signature;
+
+    // Помощник (третий игрок) подкидывает карту того же достоинства.
+    if (!tossed) {
+      const helper = room.players.find(
+        (p) => !p.out && p.id !== room.attacker && p.id !== room.defender
+      );
+      const helperClient = helper ? clients.find((c) => c.userId === helper.id) : null;
+      const helperState = helperClient?.state;
+      const table = room.table || [];
+      if (
+        helperClient
+        && helperState
+        && helperState.status === "playing"
+        && table.length > 0
+        && table.length < 6
+      ) {
+        const ranks = new Set();
+        for (const pair of table) {
+          if (pair.attack) ranks.add(pair.attack.name);
+          if (pair.defend) ranks.add(pair.defend.name);
+        }
+        const helperMe = helperState.players.find((p) => p.id === helperState.yourId);
+        const card = (helperMe?.hand || []).find((c) => ranks.has(c.name));
+        if (card) {
+          tossAttempts += 1;
+          const prevLen = table.length;
+          const prevHand = helperMe.hand.length;
+          const changed = waitForState(
+            host,
+            (s) => s.status !== "playing"
+              || (s.table || []).length > prevLen
+              || (s.players.find((p) => p.id === helper.id)?.handCount ?? 99) < prevHand,
+            4000
+          ).catch(() => null);
+          helperClient.socket.emit("playerAction", { action: "toss", cardId: card.id });
+          const after = await changed;
+          if (after && (after.status === "finished" || (after.table || []).length > prevLen)) {
+            tossed = true;
+          }
+          await sleep(90);
+          continue;
+        }
+      }
+    }
+
+    const current = clients.find(
+      (c) => c.state && c.state.currentTurn === c.state.yourId
+    );
+    if (!current) {
+      await sleep(90);
+      continue;
+    }
+    const state = current.state;
+    const me = state.players.find((p) => p.id === state.yourId);
+    if (!me) {
+      await sleep(90);
+      continue;
+    }
+    const trumpSuit = state.trump ? state.trump.suit : null;
+    const table = state.table || [];
+    const undefended = table.filter((pair) => !pair.defend);
+
+    if (state.currentTurn === state.defender) {
+      if (undefended.length) {
+        const pair = undefended[0];
+        const card = (me.hand || []).find((c) => canBeat(c, pair.attack, trumpSuit));
+        if (card) act(current, "defend", card.id);
+        else act(current, "take");
+      }
+    } else if (state.currentTurn === state.attacker) {
+      if (table.length && !undefended.length) {
+        act(current, "pass");
+      } else {
+        const ranks = new Set();
+        for (const pair of table) {
+          if (pair.attack) ranks.add(pair.attack.name);
+          if (pair.defend) ranks.add(pair.defend.name);
+        }
+        const card = ranks.size
+          ? (me.hand || []).find((c) => ranks.has(c.name))
+          : (me.hand || [])[0];
+        if (card && table.length < 6) act(current, "attack", card.id);
+        else if (table.length && !undefended.length) act(current, "pass");
+      }
+    }
+    await sleep(140);
+  }
+
+  const [hostEnd, guestEnd, thirdEnd] = await finished;
+  const finalState = host.state;
+  check(finalState.status === "finished", "дурак 3: игра завершилась");
+  check(Array.isArray(hostEnd.winner) && hostEnd.winner.length >= 1, "дурак 3: есть победители");
+  check(
+    Object.keys(finalState.results || {}).length === 3
+      && guestEnd?.results && thirdEnd?.results,
+    "дурак 3: результаты пришли всем трём игрокам"
+  );
+  check(
+    finalState.players.some((p) => p.out),
+    "дурак 3: хотя бы один игрок вышел",
+    JSON.stringify(finalState.players.map((p) => ({ name: p.name, out: p.out, cards: p.handCount })))
+  );
+  const payouts = Object.values(finalState.results || {})
+    .reduce((sum, r) => sum + (r.payout || 0), 0);
+  check(payouts === finalState.bet * 3, "дурак 3: банк на троих выплачен полностью",
+    `payouts=${payouts}`);
+  check(host.errors.length === 0 && guest.errors.length === 0 && third.errors.length === 0,
+    "дурак 3: нет ошибок у клиентов",
+    JSON.stringify([...host.errors, ...guest.errors, ...third.errors]));
+  // Подкидывание помощником проверяем, если в раздаче был подходящий ранг.
+  if (tossAttempts > 0) {
+    check(tossed, "дурак 3: помощник подкинул карту того же достоинства");
+  } else {
+    ok("дурак 3: подходящих для подкидывания карт не выпало (пропуск)");
+  }
+  await sleep(150);
+}
+
+/* ------------------------------ Рулетка ----------------------------- */
+const ROULETTE_RED = new Set([1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36]);
+
+async function testRoulette(host, guest) {
+  console.log("РУЛЕТКА");
+  await createRoom(host, guest, "roulette", 10);
+
+  const finished = Promise.all([
+    once(host.socket, "gameFinished", 15000),
+    once(guest.socket, "gameFinished", 15000),
+  ]);
+
+  for (let step = 0; step < 60; step += 1) {
+    const room = host.state;
+    if (!room || room.status !== "playing") break;
+    const current = [host, guest].find(
+      (c) => c.state && c.state.currentTurn === c.state.yourId
+    );
+    if (!current) {
+      await sleep(60);
+      continue;
+    }
+    const me = current.state.players.find((p) => p.id === current.state.yourId);
+    if (me && (me.dice === "red" || me.dice === "black")) {
+      await sleep(60);
+      continue;
+    }
+    const side = current === host ? "red" : "black";
+    current.socket.emit("playerAction", { action: "pick", side });
+    await sleep(100);
+  }
+
+  const [end] = await finished;
+  const state = host.state;
+  check(state.status === "finished", "рулетка: игра завершилась");
+  const spin = state.roulette;
+  check(
+    Boolean(spin) && Number.isInteger(spin.number) && spin.number >= 0 && spin.number <= 36
+      && ["red", "black", "green"].includes(spin.color),
+    "рулетка: шарик выпал на корректное число и цвет",
+    JSON.stringify(spin)
+  );
+  if (spin) {
+    const expected = spin.number === 0 ? "green" : (ROULETTE_RED.has(spin.number) ? "red" : "black");
+    check(spin.color === expected, "рулетка: цвет числа определён верно",
+      `${spin.number} -> ${spin.color}`);
+  }
+  const results = Object.values(state.results || {});
+  check(results.length === 2, "рулетка: результаты по обоим игрокам");
+  const payouts = results.reduce((sum, r) => sum + (r.payout || 0), 0);
+  check(payouts === 20, "рулетка: банк выплачен полностью", `payouts=${payouts}`);
+  if (spin?.color === "green") {
+    check(results.every((r) => r.outcome === "tie"), "рулетка: зеро возвращает ставки",
+      JSON.stringify(state.results));
+  } else {
+    check(
+      results.some((r) => r.outcome === "win") && results.some((r) => r.outcome === "lose"),
+      "рулетка: угадавший выигрывает, другой проигрывает",
+      JSON.stringify(state.results)
+    );
+  }
+  check(host.errors.length === 0 && guest.errors.length === 0,
+    "рулетка: нет ошибок у клиентов",
+    JSON.stringify([...host.errors, ...guest.errors]));
+}
+
+/* ------------------------- Крестики-нолики -------------------------- */
+async function testTicTacToe(host, guest) {
+  console.log("КРЕСТИКИ-НОЛИКИ");
+  await createRoom(host, guest, "tictactoe", 10);
+
+  const finished = Promise.all([
+    once(host.socket, "gameFinished", 15000),
+    once(guest.socket, "gameFinished", 15000),
+  ]);
+
+  const firstState = host.state;
+  check(firstState?.players.every((p) => p.mark === "X" || p.mark === "O"),
+    "крестики-нолики: игрокам розданы знаки X и O",
+    JSON.stringify(firstState?.players?.map((p) => ({ name: p.name, mark: p.mark }))));
+
+  const moves = [0, 3, 1, 4, 2]; // X: 0,1,2 — верхняя линия; O: 3,4
+  for (let i = 0; i < moves.length; i += 1) {
+    const state = host.state;
+    if (!state || state.status !== "playing") break;
+    const cell = moves[i];
+    const expectedMark = i % 2 === 0 ? "X" : "O";
+    const who = state.currentTurn === host.userId ? host : guest;
+    const changed = waitForState(host, (s) => s.board[cell] === expectedMark, 4000).catch(() => null);
+    who.socket.emit("playerAction", { action: "move", cell });
+    await changed;
+    await sleep(80);
+  }
+
+  const [end] = await finished;
+  const state = host.state;
+  check(state.status === "finished", "крестики-нолики: игра завершилась");
+  check(state.board.slice(0, 3).every((v) => v === "X"), "крестики-нолики: поле заполнено верно",
+    JSON.stringify(state.board));
+  check(JSON.stringify(state.winningLine) === JSON.stringify([0, 1, 2]),
+    "крестики-нолики: победная линия найдена", JSON.stringify(state.winningLine));
+  check(end.winner?.length === 1 && end.winner[0] === host.userId,
+    "крестики-нолики: победил первый игрок (X)", JSON.stringify(end.winner));
+  check(state.results?.[host.userId]?.outcome === "win"
+    && state.results?.[host.userId]?.amount === 10,
+    "крестики-нолики: победитель получил банк", JSON.stringify(state.results));
+  check(state.results?.[guest.userId]?.outcome === "lose",
+    "крестики-нолики: второй игрок проиграл", JSON.stringify(state.results));
+  check(host.errors.length === 0 && guest.errors.length === 0,
+    "крестики-нолики: нет ошибок у клиентов",
+    JSON.stringify([...host.errors, ...guest.errors]));
+}
+
+/* -------------------- Камень-ножницы-бумага ------------------------- */
+async function playRpsRound(host, guest, hostPick, guestPick) {
+  await createRoom(host, guest, "rps", 10);
+  const finished = Promise.all([
+    once(host.socket, "gameFinished", 15000),
+    once(guest.socket, "gameFinished", 15000),
+  ]);
+
+  host.socket.emit("playerAction", { action: "pick", side: hostPick });
+  await waitForState(guest, (s) => {
+    if (s.currentTurn !== guest.userId) return false;
+    const hostPlayer = s.players.find((p) => p.id === host.userId);
+    return hostPlayer && hostPlayer.dice === null;
+  }, 4000).catch(() => {});
+  const hiddenHostChoice = guest.state?.players.find((p) => p.id === host.userId)?.dice;
+
+  guest.socket.emit("playerAction", { action: "pick", side: guestPick });
+  const [end] = await finished;
+  return { end, hiddenHostChoice };
+}
+
+async function testRps(host, guest) {
+  console.log("КАМЕНЬ-НОЖНИЦЫ-БУМАГА");
+  const winRound = await playRpsRound(host, guest, "rock", "scissors");
+  const state = host.state;
+  check(state.status === "finished", "КНБ: игра завершилась");
+  check(winRound.hiddenHostChoice === null, "КНБ: выбор соперника скрыт до финала",
+    String(winRound.hiddenHostChoice));
+  check(winRound.end.winner?.length === 1 && winRound.end.winner[0] === host.userId,
+    "КНБ: камень победил ножницы", JSON.stringify(winRound.end.winner));
+  const hostDice = state.results?.[host.userId]?.dice;
+  const guestDice = state.results?.[guest.userId]?.dice;
+  check(hostDice === "rock" && guestDice === "scissors", "КНБ: результаты раскрыты после финала",
+    `${hostDice} vs ${guestDice}`);
+  const payouts = Object.values(state.results || {})
+    .reduce((sum, r) => sum + (r.payout || 0), 0);
+  check(payouts === 20, "КНБ: банк выплачен полностью", `payouts=${payouts}`);
+  check(state.results?.[host.userId]?.outcome === "win"
+    && state.results?.[guest.userId]?.outcome === "lose",
+    "КНБ: победитель и проигравший определены", JSON.stringify(state.results));
+
+  const tieRound = await playRpsRound(host, guest, "paper", "paper");
+  const tieState = host.state;
+  check(tieRound.end.winner?.length === 2, "КНБ: при равном выборе ничья",
+    JSON.stringify(tieRound.end.winner));
+  check(
+    Object.values(tieState.results || {}).every((r) => r.outcome === "tie"),
+    "КНБ: ничья возвращает ставки",
+    JSON.stringify(tieState.results)
+  );
+  check(host.errors.length === 0 && guest.errors.length === 0,
+    "КНБ: нет ошибок у клиентов",
+    JSON.stringify([...host.errors, ...guest.errors]));
+}
+
+/* --------------------- Лимиты игроков по играм ---------------------- */
+async function testMaxPlayers() {
+  console.log("ЛИМИТЫ ИГРОКОВ");
+  const cap = connectClient("900000005", "Лимит");
+  const capGuest = connectClient("900000006", "Второй");
+  const capExtra = connectClient("900000007", "Третий");
+  await Promise.all([
+    cap.socket.connected ? Promise.resolve() : once(cap.socket, "connect"),
+    capGuest.socket.connected ? Promise.resolve() : once(capGuest.socket, "connect"),
+    capExtra.socket.connected ? Promise.resolve() : once(capExtra.socket, "connect"),
+  ]);
+  try {
+    // Крестики-нолики: максимум 2, даже если запросить 6.
+    const tttStateP = waitForState(cap, (s) => s.gameType === "tictactoe");
+    const tttJoined = once(cap.socket, "joined");
+    cap.socket.emit("join", {
+      userId: cap.userId,
+      userName: cap.name,
+      gameType: "tictactoe",
+      bet: 10,
+      maxPlayers: 6,
+    });
+    await tttJoined;
+    const tttState = await tttStateP;
+    check(tttState.maxPlayers === 2, "крестики-нолики: лимит 2 игрока",
+      String(tttState.maxPlayers));
+
+    const guestJoined = once(capGuest.socket, "joined");
+    capGuest.socket.emit("join", {
+      userId: capGuest.userId,
+      userName: capGuest.name,
+      roomId: tttState.id,
+    });
+    await guestJoined;
+    const fullState = await waitForState(cap, (s) => s.players.length === 2);
+    check(fullState.players.length === 2, "крестики-нолики: два игрока за столом");
+
+    const overflow = once(capExtra.socket, "error");
+    capExtra.socket.emit("join", {
+      userId: capExtra.userId,
+      userName: capExtra.name,
+      roomId: tttState.id,
+    });
+    const err = await overflow;
+    check(/переполнена/i.test(String(err?.message || "")),
+      "крестики-нолики: третий игрок не может войти", JSON.stringify(err));
+
+    // Кости: до 6 игроков.
+    const diceStateP = waitForState(cap, (s) => s.gameType === "dice");
+    const diceJoined = once(cap.socket, "joined");
+    cap.socket.emit("join", {
+      userId: cap.userId,
+      userName: cap.name,
+      gameType: "dice",
+      bet: 10,
+      maxPlayers: 6,
+    });
+    await diceJoined;
+    const diceState = await diceStateP;
+    check(diceState.maxPlayers === 6, "кости: лимит 6 игроков", String(diceState.maxPlayers));
+
+    for (let count = 2; count <= 6; count += 1) {
+      const filled = waitForState(cap, (s) => s.players.length === count, 4000);
+      cap.socket.emit("addBot");
+      await filled;
+    }
+    check(cap.state?.players.length === 6, "кости: стол заполняется шестью игроками",
+      String(cap.state?.players.length));
+
+    // Дурак: не больше 4 игроков.
+    const durakStateP = waitForState(cap, (s) => s.gameType === "durak");
+    const durakJoined = once(cap.socket, "joined");
+    cap.socket.emit("join", {
+      userId: cap.userId,
+      userName: cap.name,
+      gameType: "durak",
+      bet: 10,
+      maxPlayers: 6,
+    });
+    await durakJoined;
+    const durakState = await durakStateP;
+    check(durakState.maxPlayers === 4, "дурак: лимит 4 игрока", String(durakState.maxPlayers));
+  } finally {
+    cap.socket.close();
+    capGuest.socket.close();
+    capExtra.socket.close();
+  }
+}
+
+/* --------------------- Боты в новых играх --------------------------- */
+async function testBotNewGames(host) {
+  console.log("БОТЫ В НОВЫХ ИГРАХ (РУЛЕТКА, КРЕСТИКИ-НОЛИКИ, КНБ)");
+
+  // Рулетка с ботом.
+  host.state = null;
+  let joined = once(host.socket, "joined");
+  host.socket.emit("join", {
+    userId: host.userId,
+    userName: host.name,
+    gameType: "roulette",
+    bet: 10,
+    maxPlayers: 2,
+  });
+  let roomId = (await joined).roomId;
+  let withBot = waitForState(host, (s) => s.players.some((p) => p.isBot));
+  host.socket.emit("addBot");
+  await withBot;
+  let started = once(host.socket, "gameStarted");
+  let finished = once(host.socket, "gameFinished", 20000);
+  host.socket.emit("startGame");
+  await started;
+  await sleep(120);
+  host.socket.emit("playerAction", { action: "pick", side: "red" });
+  await finished;
+  const rouletteBot = host.state.players.find((p) => p.isBot);
+  check(host.state.status === "finished" && Boolean(host.state.roulette),
+    "рулетка с ботом: игра завершилась");
+  check(rouletteBot && (rouletteBot.dice === "red" || rouletteBot.dice === "black"),
+    "рулетка с ботом: бот сделал ставку", JSON.stringify(rouletteBot));
+
+  // Крестики-нолики с ботом.
+  host.state = null;
+  joined = once(host.socket, "joined");
+  host.socket.emit("join", {
+    userId: host.userId,
+    userName: host.name,
+    gameType: "tictactoe",
+    bet: 10,
+    maxPlayers: 2,
+  });
+  roomId = (await joined).roomId;
+  withBot = waitForState(host, (s) => s.players.some((p) => p.isBot));
+  host.socket.emit("addBot");
+  await withBot;
+  started = once(host.socket, "gameStarted");
+  finished = once(host.socket, "gameFinished", 30000);
+  host.socket.emit("startGame");
+  await started;
+  for (let step = 0; step < 100; step += 1) {
+    const state = host.state;
+    if (!state || state.status !== "playing") break;
+    if (state.currentTurn === state.yourId) {
+      const empty = state.board.findIndex((cell) => !cell);
+      if (empty >= 0) host.socket.emit("playerAction", { action: "move", cell: empty });
+    }
+    await sleep(150);
+  }
+  await finished;
+  const tttBot = host.state.players.find((p) => p.isBot);
+  check(host.state.status === "finished", "крестики-нолики с ботом: игра завершилась");
+  check(tttBot?.mark === "O" && host.state.board.some((cell) => cell === "O"),
+    "крестики-нолики с ботом: бот походил", JSON.stringify(host.state.board));
+
+  // КНБ с ботом.
+  host.state = null;
+  joined = once(host.socket, "joined");
+  host.socket.emit("join", {
+    userId: host.userId,
+    userName: host.name,
+    gameType: "rps",
+    bet: 10,
+    maxPlayers: 2,
+  });
+  roomId = (await joined).roomId;
+  withBot = waitForState(host, (s) => s.players.some((p) => p.isBot));
+  host.socket.emit("addBot");
+  await withBot;
+  started = once(host.socket, "gameStarted");
+  finished = once(host.socket, "gameFinished", 20000);
+  host.socket.emit("startGame");
+  await started;
+  await sleep(120);
+  host.socket.emit("playerAction", { action: "pick", side: "rock" });
+  await finished;
+  const rpsBot = host.state.players.find((p) => p.isBot);
+  check(host.state.status === "finished", "КНБ с ботом: игра завершилась");
+  check(rpsBot && ["rock", "paper", "scissors"].includes(rpsBot.dice),
+    "КНБ с ботом: бот сделал выбор", JSON.stringify(rpsBot));
+  check(Boolean(roomId), "новые игры: комнаты создаются");
 }
 
 async function testBotNewGame(host) {
@@ -841,15 +1355,26 @@ async function main() {
   const server = await startServer();
   const host = connectClient("900000001", "Хозяин");
   const guest = connectClient("900000002", "Гость");
+  const third = connectClient("900000010", "Третий");
   try {
-    await Promise.all([once(host.socket, "connect"), once(guest.socket, "connect")]);
+    await Promise.all([
+      once(host.socket, "connect"),
+      once(guest.socket, "connect"),
+      once(third.socket, "connect"),
+    ]);
     await testDice(host, guest);
     await testBlackjack(host, guest);
     await testDurak(host, guest);
+    await testDurakThree(host, guest, third);
     await testLuckGames(host, guest);
     await testCoin(host, guest);
+    await testRoulette(host, guest);
+    await testTicTacToe(host, guest);
+    await testRps(host, guest);
+    await testMaxPlayers();
     await testBotsSolo(host);
     await testBotNewGame(host);
+    await testBotNewGames(third);
     await testRestApi();
     await testRoomVisibility();
   } catch (err) {
@@ -858,6 +1383,7 @@ async function main() {
   } finally {
     host.socket.close();
     guest.socket.close();
+    third.socket.close();
     server.kill("SIGTERM");
     await sleep(800);
     for (const suffix of ["", "-wal", "-shm"]) {

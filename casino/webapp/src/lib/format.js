@@ -1,19 +1,48 @@
+export const GAME_CATEGORIES = [
+  { key: "all", label: "Все игры", icon: "🎮" },
+  { key: "cards", label: "Карточные", icon: "🃏" },
+  { key: "board", label: "Логические", icon: "🧠" },
+  { key: "sport", label: "Спорт", icon: "⚽" },
+  { key: "luck", label: "Удача", icon: "🍀" },
+];
+
 export const GAMES = {
   blackjack: {
     icon: "🃏",
     title: "Блэкджек 21",
     short: "Блэкджек",
     desc: "Наберите 21 очко или ближе всех к нему — и не переберите.",
-    rules: "Карты 2–10 по номиналу, валют/дама/король — 10, туз — 11 или 1. Если перебор — вы выбываете.",
+    rules: "Карты 2–10 по номиналу, валет/дама/король — 10, туз — 11 или 1. Перебор — вы выбываете. Побеждает тот, кто ближе всех к 21.",
     maxPlayers: 4,
+    category: "cards",
   },
   durak: {
     icon: "♠️",
     title: "Дурак",
     short: "Дурак",
     desc: "Атакуйте, отбивайтесь и подкидывайте карты. Проиграл тот, кто остался с картами.",
-    rules: "Козырь бьёт любую масть, старшая карта той же масти бьёт младшую. В кону до 6 пар карт.",
+    rules: "Козырь бьёт любую масть, старшая карта той же масти бьёт младшую. В кону до 6 пар карт. Подкидывать карты того же достоинства могут все, кроме защищающегося. Играют 2–4 человека.",
     maxPlayers: 4,
+    category: "cards",
+  },
+  tictactoe: {
+    icon: "⭕",
+    title: "Крестики-нолики",
+    short: "Крестики-нолики",
+    desc: "Классическая партия на поле 3×3 для двух игроков.",
+    rules: "Первый игрок ставит ❌, второй — ⭕. Соберите три своих знака в ряд по горизонтали, вертикали или диагонали.",
+    maxPlayers: 2,
+    category: "board",
+  },
+  rps: {
+    icon: "✊",
+    title: "Камень-ножницы-бумага",
+    short: "Камень-ножницы-бумага",
+    desc: "Сделайте скрытый выбор — победит сильнейший.",
+    rules: "Камень бьёт ножницы, ножницы режут бумагу, бумага накрывает камень. При одинаковом выборе — ничья и возврат ставок.",
+    maxPlayers: 2,
+    category: "board",
+    kind: "choice",
   },
   dice: {
     icon: "🎲",
@@ -21,7 +50,8 @@ export const GAMES = {
     short: "Кости",
     desc: "Бросьте кубик — у кого больше, тот забирает банк.",
     rules: "Значения от 1 до 6. При равенстве банк делится между победителями.",
-    maxPlayers: 4,
+    maxPlayers: 6,
+    category: "luck",
     kind: "luck",
     min: 1,
     max: 6,
@@ -32,7 +62,8 @@ export const GAMES = {
     short: "Дротики",
     desc: "Точный бросок в мишень: 5 — в яблочко, 0 — мимо.",
     rules: "Значения от 0 до 5. Больше — лучше.",
-    maxPlayers: 4,
+    maxPlayers: 6,
+    category: "sport",
     kind: "luck",
     min: 0,
     max: 5,
@@ -42,8 +73,9 @@ export const GAMES = {
     title: "Футбол",
     short: "Футбол",
     desc: "Забейте больше голов сопернику.",
-    rules: "Значения от 1 до 5. 3–5 голов — уверенная победа.",
-    maxPlayers: 4,
+    rules: "Значения от 1 до 5 голов. Больше — лучше.",
+    maxPlayers: 6,
+    category: "sport",
     kind: "luck",
     min: 1,
     max: 5,
@@ -55,6 +87,7 @@ export const GAMES = {
     desc: "Больше попаданий — больше очков.",
     rules: "Значения от 1 до 5. Больше — лучше.",
     maxPlayers: 4,
+    category: "sport",
     kind: "luck",
     min: 1,
     max: 5,
@@ -65,7 +98,8 @@ export const GAMES = {
     short: "Боулинг",
     desc: "Сбейте как можно больше кеглей одним броском.",
     rules: "Значения от 1 до 6. Больше — лучше.",
-    maxPlayers: 4,
+    maxPlayers: 6,
+    category: "sport",
     kind: "luck",
     min: 1,
     max: 6,
@@ -75,8 +109,9 @@ export const GAMES = {
     title: "Слот",
     short: "Слот",
     desc: "Крутите барабаны — соберите лучшую комбинацию.",
-    rules: "Значения от 0 до 63. Больше — лучше.",
-    maxPlayers: 4,
+    rules: "Три барабана, значения от 0 до 63. Больше — лучше.",
+    maxPlayers: 6,
+    category: "luck",
     kind: "luck",
     min: 0,
     max: 63,
@@ -86,9 +121,20 @@ export const GAMES = {
     title: "Монетка",
     short: "Монетка",
     desc: "Выберите орёл или решку — угадайте результат подброса.",
-    rules: "После выбора всех игроков монетка подбрасывается. Угадавшие забирают банк.",
-    maxPlayers: 4,
+    rules: "После выбора всех игроков монетка подбрасывается. Угадавшие забирают банк. Если не угадал никто — ставки возвращаются.",
+    maxPlayers: 6,
+    category: "luck",
     kind: "coin",
+  },
+  roulette: {
+    icon: "🎡",
+    title: "Рулетка",
+    short: "Рулетка",
+    desc: "Угадайте цвет шарика: красное или чёрное.",
+    rules: "Колесо от 0 до 36. Красное или чёрное — угадавшие делят банк. Зеро или если никто не угадал — ставки возвращаются.",
+    maxPlayers: 6,
+    category: "luck",
+    kind: "choice",
   },
 };
 
@@ -97,8 +143,29 @@ export const COIN_SIDES = {
   tails: { label: "Решка", icon: "🪙" },
 };
 
+export const ROULETTE_COLORS = {
+  red: { label: "Красное", icon: "🔴" },
+  black: { label: "Чёрное", icon: "⚫" },
+  green: { label: "Зеро", icon: "🟢" },
+};
+
+export const RPS_CHOICES = {
+  rock: { label: "Камень", icon: "✊" },
+  paper: { label: "Бумага", icon: "✋" },
+  scissors: { label: "Ножницы", icon: "✌️" },
+};
+
 export function isLuckGame(gameType) {
   return Boolean(GAMES[gameType]?.kind);
+}
+
+export function isChoiceGame(gameType) {
+  return ["coin", "roulette", "rps"].includes(gameType);
+}
+
+export function playersLabel(game) {
+  const max = game?.maxPlayers || 4;
+  return max <= 2 ? "2 игрока" : `2–${max} игроков`;
 }
 
 export function hasResult(player) {
@@ -108,11 +175,21 @@ export function hasResult(player) {
 export function gameValueLabel(gameType, value) {
   if (value === null || value === undefined || value === "") return "—";
   if (gameType === "coin") return COIN_SIDES[value]?.label || String(value);
+  if (gameType === "roulette") return ROULETTE_COLORS[value]?.label || String(value);
+  if (gameType === "rps") return RPS_CHOICES[value]?.label || String(value);
   if (gameType === "football" || gameType === "basketball") {
     return `${value} ${Number(value) === 1 ? "мяч" : "мяча"}`;
   }
   if (gameType === "bowling") return `${value} кегл.`;
   return String(value);
+}
+
+export function gameValueIcon(gameType, value) {
+  if (value === null || value === undefined) return GAMES[gameType]?.icon || "🎮";
+  if (gameType === "coin") return COIN_SIDES[value]?.icon || "🪙";
+  if (gameType === "roulette") return ROULETTE_COLORS[value]?.icon || "⚪";
+  if (gameType === "rps") return RPS_CHOICES[value]?.icon || "✊";
+  return GAMES[gameType]?.icon || "🎮";
 }
 
 export const OUTCOME = {
@@ -144,6 +221,7 @@ export const TX_TYPE = {
   transfer: "Перевод",
   promo: "Промокод",
   daily: "Бонус",
+  hold: "Заморозка",
 };
 
 export function fmt(value) {

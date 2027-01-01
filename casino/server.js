@@ -77,23 +77,35 @@ if (USING_FALLBACK_PASSWORD) {
   );
 }
 
-// Все игры сайта. «Удачные» игры (кости, дротики, футбол, баскетбол,
-// боулинг, слот, монетка) устроены одинаково: каждый игрок делает один ход,
-// после чего сравниваются результаты. Карточные игры живут по своим правилам.
+// Все игры сайта. У каждой игры свой лимит игроков за столом:
+// карточные и логические — до 4/2, спортивные и удачные — до 6.
 const GAME_CONFIG = {
   blackjack: { title: "Блэкджек 21", maxPlayers: 4 },
   durak: { title: "Дурак", maxPlayers: 4 },
-  dice: { title: "Кости", maxPlayers: 4 },
-  dart: { title: "Дротики", maxPlayers: 4 },
-  football: { title: "Футбол", maxPlayers: 4 },
+  tictactoe: { title: "Крестики-нолики", maxPlayers: 2 },
+  rps: { title: "Камень-ножницы-бумага", maxPlayers: 2 },
+  dice: { title: "Кости", maxPlayers: 6 },
+  dart: { title: "Дротики", maxPlayers: 6 },
+  football: { title: "Футбол", maxPlayers: 6 },
   basketball: { title: "Баскетбол", maxPlayers: 4 },
-  bowling: { title: "Боулинг", maxPlayers: 4 },
-  slot: { title: "Слот", maxPlayers: 4 },
-  coin: { title: "Монетка", maxPlayers: 4 },
+  bowling: { title: "Боулинг", maxPlayers: 6 },
+  slot: { title: "Слот", maxPlayers: 6 },
+  coin: { title: "Монетка", maxPlayers: 6 },
+  roulette: { title: "Рулетка", maxPlayers: 6 },
 };
 const GAME_TYPES = new Set(Object.keys(GAME_CONFIG));
 const LUCK_GAMES = new Set(["dice", "dart", "football", "basketball", "bowling", "slot"]);
-const MAX_PLAYERS = 4;
+const CHOICE_GAMES = new Set(["coin", "roulette", "rps"]);
+const ROULETTE_RED = new Set([
+  1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36,
+]);
+const RPS_CHOICES = new Set(["rock", "paper", "scissors"]);
+const TTT_LINES = [
+  [0, 1, 2], [3, 4, 5], [6, 7, 8],
+  [0, 3, 6], [1, 4, 7], [2, 5, 8],
+  [0, 4, 8], [2, 4, 6],
+];
+const MAX_PLAYERS = 6;
 const MIN_PLAYERS = 2;
 
 function gameMaxPlayers(gameType) {
@@ -102,7 +114,7 @@ function gameMaxPlayers(gameType) {
 
 function normalizeMaxPlayers(gameType, raw) {
   const max = gameMaxPlayers(gameType);
-  return Math.min(max, Math.max(MIN_PLAYERS, Number.parseInt(raw, 10) || 4));
+  return Math.min(max, Math.max(MIN_PLAYERS, Number.parseInt(raw, 10) || max));
 }
 
 /** Случайный результат хода для «удачной» игры. */
@@ -127,6 +139,51 @@ function rollGameValue(gameType) {
 
 function randomCoinSide() {
   return crypto.randomInt(2) === 0 ? "heads" : "tails";
+}
+
+function randomRouletteColor() {
+  return crypto.randomInt(2) === 0 ? "red" : "black";
+}
+
+function randomRpsChoice() {
+  return ["rock", "paper", "scissors"][crypto.randomInt(3)];
+}
+
+function rouletteSpin() {
+  const number = crypto.randomInt(0, 37);
+  const color = number === 0 ? "green" : (ROULETTE_RED.has(number) ? "red" : "black");
+  return { number, color };
+}
+
+function rpsBeats(a, b) {
+  return (
+    (a === "rock" && b === "scissors")
+    || (a === "scissors" && b === "paper")
+    || (a === "paper" && b === "rock")
+  );
+}
+
+/** Простой, но сильный ИИ для крестиков-ноликов: победа → блок → центр → угол. */
+function ticTacToeChooseCell(board, mark, opponentMark) {
+  const empty = [];
+  for (let i = 0; i < 9; i += 1) if (!board[i]) empty.push(i);
+  if (!empty.length) return null;
+  for (const line of TTT_LINES) {
+    const vals = line.map((i) => board[i]);
+    if (vals.filter((v) => v === mark).length === 2 && vals.includes(null)) {
+      return line[vals.indexOf(null)];
+    }
+  }
+  for (const line of TTT_LINES) {
+    const vals = line.map((i) => board[i]);
+    if (vals.filter((v) => v === opponentMark).length === 2 && vals.includes(null)) {
+      return line[vals.indexOf(null)];
+    }
+  }
+  if (!board[4]) return 4;
+  const corners = [0, 2, 6, 8].filter((i) => !board[i]);
+  if (corners.length) return corners[crypto.randomInt(corners.length)];
+  return empty[crypto.randomInt(empty.length)];
 }
 
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true });
@@ -669,6 +726,9 @@ class Room {
     this.players = new Map();
     this.diceRolls = {};
     this.coinFlip = null;
+    this.roulette = null;
+    this.board = Array(9).fill(null);
+    this.winningLine = null;
     this.attacker = null;
     this.defender = null;
     this.betsReserved = false;
@@ -699,6 +759,7 @@ class Room {
       bet: 0,
       balance: 0,
       dice: null,
+      mark: null,
     });
     return true;
   }
@@ -722,8 +783,18 @@ class Room {
       bet: 0,
       balance: 0,
       dice: null,
+      mark: null,
     };
     this.players.set(id, bot);
+    return bot;
+  }
+
+  removeLastBot() {
+    if (this.status !== "waiting") return null;
+    const bots = this.playerList().filter((p) => p.isBot);
+    if (!bots.length) return null;
+    const bot = bots[bots.length - 1];
+    this.players.delete(bot.id);
     return bot;
   }
 
@@ -765,6 +836,9 @@ class Room {
       results: this.results,
       diceRolls: this.diceRolls,
       coinFlip: this.coinFlip,
+      roulette: this.roulette,
+      board: this.board,
+      winningLine: this.winningLine,
       attacker: this.attacker,
       defender: this.defender,
       betsReserved: this.betsReserved,
@@ -788,6 +862,11 @@ class Room {
     room.results = state.results || {};
     room.diceRolls = state.diceRolls || {};
     room.coinFlip = state.coinFlip || null;
+    room.roulette = state.roulette || null;
+    room.board = Array.isArray(state.board) && state.board.length === 9
+      ? state.board
+      : Array(9).fill(null);
+    room.winningLine = Array.isArray(state.winningLine) ? state.winningLine : null;
     room.attacker = state.attacker || null;
     room.defender = state.defender || null;
     room.betsReserved = Boolean(state.betsReserved);
@@ -808,6 +887,7 @@ class Room {
         bet: Number(p.bet) || 0,
         balance: Number(p.balance) || 0,
         dice: p.dice ?? null,
+        mark: p.mark ?? null,
       });
     }
     return room;
@@ -815,6 +895,7 @@ class Room {
 
   toJSONFor(viewerId, revealAll = false) {
     const finished = this.status === "finished" || revealAll;
+    const hiddenChoice = this.gameType === "rps" && !finished;
     return {
       id: this.id,
       gameType: this.gameType,
@@ -828,6 +909,9 @@ class Room {
       winner: this.winner,
       results: this.results,
       coinFlip: this.coinFlip,
+      roulette: this.roulette,
+      board: this.board,
+      winningLine: this.winningLine,
       attacker: this.attacker,
       defender: this.defender,
       table: this.table,
@@ -844,7 +928,8 @@ class Room {
         out: p.out,
         bet: p.bet,
         balance: p.balance,
-        dice: p.dice,
+        dice: hiddenChoice && viewerId !== p.id ? null : p.dice,
+        mark: p.mark,
         handCount: p.hand.length,
         hand: viewerId === p.id || finished ? p.hand : [],
       })),
@@ -1031,6 +1116,18 @@ async function botTurn(room) {
     if (room.diceRolls[bot.id] === undefined) {
       handleDiceAction(room, bot, "pick", randomCoinSide());
     }
+  } else if (room.gameType === "roulette") {
+    if (room.diceRolls[bot.id] === undefined) {
+      handleDiceAction(room, bot, "pick", randomRouletteColor());
+    }
+  } else if (room.gameType === "rps") {
+    if (room.diceRolls[bot.id] === undefined) {
+      handleDiceAction(room, bot, "pick", randomRpsChoice());
+    }
+  } else if (room.gameType === "tictactoe") {
+    const opponent = room.playerList().find((p) => p.id !== bot.id);
+    const cell = ticTacToeChooseCell(room.board, bot.mark, opponent?.mark);
+    if (cell !== null) handleTicTacToeAction(room, bot, "move", cell);
   } else if (LUCK_GAMES.has(room.gameType)) {
     if (room.diceRolls[bot.id] === undefined) handleDiceAction(room, bot, "roll");
   } else if (room.gameType === "durak") {
@@ -1125,6 +1222,8 @@ function initDurak(room) {
   room.deck = buildDeck36();
   room.table = [];
   room.diceRolls = {};
+  room.coinFlip = null;
+  room.roulette = null;
   room.winner = [];
   room.results = {};
   room.settled = false;
@@ -1134,6 +1233,7 @@ function initDurak(room) {
     player.stood = false;
     player.busted = false;
     player.dice = null;
+    player.mark = null;
     for (let i = 0; i < 6 && room.deck.length; i++) player.hand.push(room.deck.pop());
   }
   room.trump = room.deck.length ? room.deck[0] : null;
@@ -1162,6 +1262,19 @@ function tableRanks(room) {
 function drawToSix(room, player) {
   while (player.hand.length < 6 && room.deck.length > 0) {
     player.hand.push(room.deck.pop());
+  }
+}
+
+/** Добирает карты всем активным игрокам по часовой стрелке, начиная с startId. */
+function drawAllToSix(room, startId = null) {
+  const active = room.activePlayers();
+  if (!active.length) return;
+  const ids = active.map((p) => p.id);
+  let startIndex = startId !== null ? ids.indexOf(startId) : 0;
+  if (startIndex < 0) startIndex = 0;
+  for (let i = 0; i < ids.length; i += 1) {
+    const player = room.getPlayer(ids[(startIndex + i) % ids.length]);
+    if (player && !player.out) drawToSix(room, player);
   }
 }
 
@@ -1197,13 +1310,12 @@ function resolveBout(room, defenderTakes) {
       if (pair.defend) defender.hand.push(pair.defend);
     }
     room.table = [];
-    drawToSix(room, attacker);
+    drawAllToSix(room, attacker.id);
   } else {
     const undefended = room.table.filter((pair) => !pair.defend);
     if (undefended.length) return; // нельзя закончить, пока есть неотбитые карты
     room.table = [];
-    drawToSix(room, attacker);
-    drawToSix(room, defender);
+    drawAllToSix(room, attacker.id);
   }
 
   if (checkDurakEnd(room)) return;
@@ -1228,6 +1340,9 @@ function resolveBout(room, defenderTakes) {
 function initDice(room) {
   room.diceRolls = {};
   room.coinFlip = null;
+  room.roulette = null;
+  room.board = Array(9).fill(null);
+  room.winningLine = null;
   room.winner = [];
   room.results = {};
   room.settled = false;
@@ -1237,9 +1352,66 @@ function initDice(room) {
     player.stood = false;
     player.busted = false;
     player.dice = null;
+    player.mark = null;
   }
   room.currentTurn = room.playerList()[0]?.id ?? null;
   scheduleTurn(room);
+}
+
+function initTicTacToe(room) {
+  room.board = Array(9).fill(null);
+  room.winningLine = null;
+  room.deck = [];
+  room.table = [];
+  room.trump = null;
+  room.diceRolls = {};
+  room.roulette = null;
+  room.coinFlip = null;
+  room.winner = [];
+  room.results = {};
+  room.settled = false;
+  const players = room.playerList();
+  for (let i = 0; i < players.length; i += 1) {
+    const player = players[i];
+    player.hand = [];
+    player.out = false;
+    player.stood = false;
+    player.busted = false;
+    player.dice = null;
+    player.mark = i === 0 ? "X" : i === 1 ? "O" : null;
+  }
+  room.currentTurn = players[0]?.id ?? null;
+  scheduleTurn(room);
+}
+
+function handleTicTacToeAction(room, player, action, cell) {
+  if (room.currentTurn !== player.id) return "Сейчас не ваш ход";
+  if (action !== "move" && action !== "cell") return "Неизвестное действие";
+  const index = Number(cell);
+  if (!Number.isInteger(index) || index < 0 || index > 8) return "Некорректная клетка";
+  if (room.board[index]) return "Клетка уже занята; выберите другую";
+
+  const board = room.board.slice();
+  board[index] = player.mark || (room.playerList()[0]?.id === player.id ? "X" : "O");
+  room.board = board;
+
+  const winLine = TTT_LINES.find(
+    ([a, b, c]) => board[a] && board[a] === board[b] && board[a] === board[c]
+  );
+  if (winLine) {
+    room.winningLine = winLine;
+    settleRoom(room, [player.id], "Крестики-нолики").catch((err) => console.error("finishTTT:", err));
+    return null;
+  }
+  if (board.every(Boolean)) {
+    settleRoom(room, room.playerList().map((p) => p.id), "Крестики-нолики")
+      .catch((err) => console.error("finishTTT:", err));
+    return null;
+  }
+  const next = room.playerList().find((p) => p.id !== player.id);
+  room.currentTurn = next?.id ?? null;
+  if (room.currentTurn) scheduleTurn(room);
+  return null;
 }
 
 async function finishDice(room) {
@@ -1254,6 +1426,35 @@ async function finishDice(room) {
       .map((p) => p.id);
     // Никто не угадал (например, все выбрали одну сторону) — возвращаем ставки.
     if (!winners.length) winners = players.map((p) => p.id);
+    await settleRoom(room, winners, title);
+    return;
+  }
+
+  if (room.gameType === "roulette") {
+    room.roulette = rouletteSpin();
+    let winners = players
+      .filter((p) => room.diceRolls[p.id] === room.roulette.color)
+      .map((p) => p.id);
+    // Зеро или никто не угадал цвет — возвращаем ставки.
+    if (room.roulette.color === "green" || !winners.length) {
+      winners = players.map((p) => p.id);
+    }
+    await settleRoom(room, winners, title);
+    return;
+  }
+
+  if (room.gameType === "rps") {
+    if (players.length < 2) {
+      await settleRoom(room, players.map((p) => p.id), title);
+      return;
+    }
+    const [first, second] = players;
+    const a = room.diceRolls[first.id];
+    const b = room.diceRolls[second.id];
+    let winners;
+    if (a === b) winners = [first.id, second.id];
+    else if (rpsBeats(a, b)) winners = [first.id];
+    else winners = [second.id];
     await settleRoom(room, winners, title);
     return;
   }
@@ -1284,18 +1485,25 @@ async function settleRoom(room, winnerIds, reason) {
 
   const players = room.playerList();
   const pool = players.reduce((sum, p) => sum + p.bet, 0);
-  const commission = Math.max(0, Math.floor((pool * COMMISSION_PERCENT) / 100));
-  const prize = Math.max(0, pool - commission);
-
   const winners = [];
   for (const id of winnerIds) {
     if (room.players.has(id) && !winners.includes(id)) winners.push(id);
   }
   // Приз делим только между реальными игроками: боты не платили ставку.
-  const paidWinners = winners.filter((id) => {
+  // Если победителей нет вовсе (например, все перебрали) — возвращаем ставки.
+  const payoutCandidates = winners.length ? winners : players.map((p) => p.id);
+  const paidWinners = payoutCandidates.filter((id) => {
     const player = room.getPlayer(id);
-    return player && !player.isBot;
+    return player && !player.isBot && player.bet > 0;
   });
+  const payingHumans = players.filter((p) => !p.isBot && p.bet > 0);
+  // При ничьей (победили все реальные игроки) и в игре один на один с ботом
+  // комиссия не берётся: игрок просто получает свои ставки обратно.
+  const fullTie = payingHumans.length > 0 && paidWinners.length === payingHumans.length;
+  const commission = payingHumans.length <= 1 || fullTie
+    ? 0
+    : Math.max(0, Math.floor((pool * COMMISSION_PERCENT) / 100));
+  const prize = Math.max(0, pool - commission);
   const share = paidWinners.length ? Math.floor(prize / paidWinners.length) : 0;
   let extra = paidWinners.length ? prize - share * paidWinners.length : 0;
 
@@ -1438,8 +1646,11 @@ async function startRoom(room) {
   if (room.players.size < MIN_PLAYERS) {
     return { ok: false, error: "Нужно минимум 2 игрока" };
   }
-  if (room.gameType === "durak" && room.players.size > 4) {
-    return { ok: false, error: "В дурака играют до 4 человек" };
+  if (room.players.size > gameMaxPlayers(room.gameType)) {
+    return { ok: false, error: "Слишком много игроков для этой игры" };
+  }
+  if ((room.gameType === "tictactoe" || room.gameType === "rps") && room.players.size !== 2) {
+    return { ok: false, error: "В эту игру играют ровно вдвоём" };
   }
 
   const reservation = await reserveBets(room);
@@ -1458,6 +1669,7 @@ async function startRoom(room) {
   try {
     if (room.gameType === "blackjack") initBlackjack(room);
     else if (room.gameType === "durak") initDurak(room);
+    else if (room.gameType === "tictactoe") initTicTacToe(room);
     else initDice(room);
   } catch (err) {
     console.error("init game:", err);
@@ -1486,11 +1698,29 @@ async function autoTurn(room) {
   if (room.gameType === "blackjack") {
     player.stood = true;
     advanceBlackjackTurn(room);
-  } else if (room.gameType === "coin" || LUCK_GAMES.has(room.gameType)) {
+  } else if (room.gameType === "coin" || room.gameType === "roulette" || room.gameType === "rps") {
     if (room.diceRolls[player.id] === undefined) {
       const value = room.gameType === "coin"
         ? randomCoinSide()
-        : rollGameValue(room.gameType);
+        : room.gameType === "roulette"
+          ? randomRouletteColor()
+          : randomRpsChoice();
+      room.diceRolls[player.id] = value;
+      player.dice = value;
+    }
+    const pending = room.playerList().filter((p) => room.diceRolls[p.id] === undefined);
+    if (!pending.length) await finishDice(room);
+    else {
+      room.currentTurn = pending[0].id;
+      scheduleTurn(room);
+    }
+  } else if (room.gameType === "tictactoe") {
+    const opponent = room.playerList().find((p) => p.id !== player.id);
+    const cell = ticTacToeChooseCell(room.board, player.mark, opponent?.mark);
+    if (cell !== null) handleTicTacToeAction(room, player, "move", cell);
+  } else if (LUCK_GAMES.has(room.gameType)) {
+    if (room.diceRolls[player.id] === undefined) {
+      const value = rollGameValue(room.gameType);
       room.diceRolls[player.id] = value;
       player.dice = value;
     }
@@ -1554,13 +1784,22 @@ function handleBlackjackAction(room, player, action) {
 }
 
 function handleDurakAction(room, player, action, cardId) {
-  if (room.currentTurn !== player.id) return "Сейчас не ваш ход";
+  if (!player || player.out) return "Вы уже вышли из игры";
 
-  if (action === "attack") {
-    if (player.id !== room.attacker) return "Сейчас атакует другой игрок";
+  // Атака и подкидывание: первый ход делает только атакующий, а подкидывать
+  // карту того же достоинства могут все, кроме защищающегося (до 6 карт в кону).
+  if (action === "attack" || action === "toss") {
+    if (!room.attacker || !room.defender) return "Кон ещё не начался";
+    if (player.id === room.defender) return "Защищающийся не подкидывает карты";
+    if (!room.table.length) {
+      if (player.id !== room.attacker) return "Сейчас атакует другой игрок";
+      if (room.currentTurn !== player.id) return "Сейчас не ваш ход";
+    } else if (player.id === room.attacker && room.currentTurn !== player.id) {
+      return "Сейчас не ваш ход";
+    }
+    if (room.table.length >= 6) return "Больше 6 карт в кону не положить";
     const card = player.hand.find((c) => c.id === cardId);
     if (!card) return "Карта не найдена";
-    if (room.table.length >= 6) return "Больше 6 карт в кону не положить";
     const ranks = tableRanks(room);
     if (ranks.size && !ranks.has(card.name)) return "Нужно подкидывать карту того же достоинства";
     player.hand = player.hand.filter((c) => c.id !== cardId);
@@ -1569,6 +1808,8 @@ function handleDurakAction(room, player, action, cardId) {
     scheduleTurn(room);
     return null;
   }
+
+  if (room.currentTurn !== player.id) return "Сейчас не ваш ход";
 
   if (action === "defend") {
     if (player.id !== room.defender) return "Сейчас отбивается другой игрок";
@@ -1579,7 +1820,10 @@ function handleDurakAction(room, player, action, cardId) {
     if (!cardBeats(card, pair.attack, room.trump?.suit)) return "Эта карта не бьёт";
     player.hand = player.hand.filter((c) => c.id !== cardId);
     pair.defend = card;
-    room.currentTurn = room.attacker;
+    // Если в кону остались неотбитые карты (например, после подкидывания),
+    // защищающийся продолжает отбиваться, а не передаёт ход атакующему.
+    const stillUndefended = room.table.some((item) => !item.defend);
+    room.currentTurn = stillUndefended ? room.defender : room.attacker;
     scheduleTurn(room);
     return null;
   }
@@ -1612,6 +1856,22 @@ function handleDiceAction(room, player, action, choice) {
     if (room.diceRolls[player.id] !== undefined) return "Вы уже сделали выбор";
     room.diceRolls[player.id] = side;
     player.dice = side;
+  } else if (room.gameType === "roulette") {
+    const color = action === "red" || action === "black"
+      ? action
+      : (choice === "red" || choice === "black" ? choice : null);
+    if (!color) return "Выберите красное или чёрное";
+    if (room.diceRolls[player.id] !== undefined) return "Вы уже сделали выбор";
+    room.diceRolls[player.id] = color;
+    player.dice = color;
+  } else if (room.gameType === "rps") {
+    const pick = RPS_CHOICES.has(action)
+      ? action
+      : (RPS_CHOICES.has(choice) ? choice : null);
+    if (!pick) return "Выберите камень, ножницы или бумагу";
+    if (room.diceRolls[player.id] !== undefined) return "Вы уже сделали выбор";
+    room.diceRolls[player.id] = pick;
+    player.dice = pick;
   } else {
     if (action !== "roll") return "Неизвестное действие";
     if (room.diceRolls[player.id] !== undefined) return "Вы уже бросили";
@@ -1769,6 +2029,32 @@ io.on("connection", (socket) => {
     }
   });
 
+  socket.on("removeBot", async () => {
+    try {
+      const room = rooms.get(socket.data.roomId);
+      if (!room) return;
+      if (room.creatorId !== socket.data.userId) {
+        emitError(socket, "Только создатель может убрать бота");
+        return;
+      }
+      if (room.status !== "waiting") {
+        emitError(socket, "Убрать бота можно только до начала игры");
+        return;
+      }
+      const bot = room.removeLastBot();
+      if (!bot) {
+        emitError(socket, "В комнате нет ботов");
+        return;
+      }
+      room.touch();
+      await saveRoom(room);
+      broadcastRoom(room);
+    } catch (err) {
+      console.error("removeBot:", err);
+      emitError(socket, "Ошибка удаления бота");
+    }
+  });
+
   socket.on("rematch", async () => {
     try {
       const room = rooms.get(socket.data.roomId);
@@ -1792,6 +2078,9 @@ io.on("connection", (socket) => {
       room.defender = null;
       room.diceRolls = {};
       room.coinFlip = null;
+      room.roulette = null;
+      room.board = Array(9).fill(null);
+      room.winningLine = null;
       for (const player of room.playerList()) {
         player.hand = [];
         player.score = 0;
@@ -1800,6 +2089,7 @@ io.on("connection", (socket) => {
         player.out = false;
         player.bet = 0;
         player.dice = null;
+        player.mark = null;
       }
       const result = await startRoom(room);
       if (!result.ok) {
@@ -1816,7 +2106,7 @@ io.on("connection", (socket) => {
     try {
       if (!rateLimit(socket, "action", 60, 10000)) return;
       const room = rooms.get(socket.data.roomId);
-      if (!room || room.status !== "playing") return;
+      if (!room || room.status !== "playing" || room.settled) return;
       const player = room.getPlayer(socket.data.userId);
       if (!player) return;
 
@@ -1825,8 +2115,10 @@ io.on("connection", (socket) => {
         error = handleBlackjackAction(room, player, data.action);
       } else if (room.gameType === "durak") {
         error = handleDurakAction(room, player, data.action, data.cardId);
-      } else if (room.gameType === "coin" || LUCK_GAMES.has(room.gameType)) {
-        error = handleDiceAction(room, player, data.action, data.side);
+      } else if (room.gameType === "tictactoe") {
+        error = handleTicTacToeAction(room, player, data.action, data.cell);
+      } else if (CHOICE_GAMES.has(room.gameType) || LUCK_GAMES.has(room.gameType)) {
+        error = handleDiceAction(room, player, data.action, data.side ?? data.choice);
       }
       if (error) {
         emitError(socket, error);
