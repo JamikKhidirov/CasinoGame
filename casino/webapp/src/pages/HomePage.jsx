@@ -385,7 +385,7 @@ export default function HomePage() {
         <div className="home-main">
           <section className="card game-picker-card">
             <div className="section-title">
-              <h2>🎲 Новая игра</h2>
+              <h2>🎮 Игры</h2>
               <span className="muted small">Выберите игру и настройте стол</span>
             </div>
 
