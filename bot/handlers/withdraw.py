@@ -79,10 +79,12 @@ async def withdraw_start(msg: Message, state: FSMContext):
         )
         return
     await state.set_state(Withdraw.amount)
+    fee_percent = max(0, min(100, config.get_runtime_int("WITHDRAW_FEE_PERCENT", config.WITHDRAW_FEE_PERCENT)))
     await msg.answer(
         f"💸 <b>Вывод средств</b>\n\n"
         f"<blockquote>Ваш баланс: <b>{fmt(bal)}</b>\n"
         f"Минимум: <b>{fmt(config.WITHDRAW_MIN)}</b>\n"
+        f"Комиссия за вывод: <b>{fee_percent}%</b> (удерживается из суммы вывода)\n"
         f"ℹ️ {esc(config.WITHDRAW_NOTE)}</blockquote>\n\n"
         f"Укажите сумму вывода (средства заморозятся до решения админа):",
         reply_markup=cancel_kb(),
@@ -103,10 +105,13 @@ async def withdraw_amount(msg: Message, state: FSMContext):
     if amount > user["balance"]:
         await msg.answer("❌ Недостаточно средств на балансе.")
         return
-    await state.update_data(amount=amount)
+    fee_percent = max(0, min(100, config.get_runtime_int("WITHDRAW_FEE_PERCENT", config.WITHDRAW_FEE_PERCENT)))
+    fee = amount * fee_percent // 100
+    await state.update_data(amount=amount, fee=fee, fee_percent=fee_percent)
     await state.set_state(Withdraw.requisites)
     await msg.answer(
-        f"<b>{fmt(amount)}</b> 💰 будет заморожено после заявки.\n\n"
+        f"<b>{fmt(amount)}</b> 💰 будет заморожено после заявки.\n"
+        f"Комиссия <b>{fee_percent}%</b>: <b>{fmt(fee)}</b> 💰 · к выплате: <b>{fmt(amount - fee)}</b> 💰\n\n"
         f"💳 Введите <b>номер карты</b> (16–19 цифр) или "
         f"<b>номер банковского счёта</b> (20 цифр / номер по договору):",
         reply_markup=cancel_kb(),
@@ -160,6 +165,9 @@ async def withdraw_bank(msg: Message, state: FSMContext):
     target = data["target"]
     holder = data["holder"]
     method = data.get("method", "card")
+    fee_percent = max(0, min(100, int(data.get("fee_percent", config.get_runtime_int("WITHDRAW_FEE_PERCENT", config.WITHDRAW_FEE_PERCENT)))))
+    fee = amount * fee_percent // 100
+    payout = amount - fee
     user = get_user(msg.from_user.id)
     if not user or user["balance"] < amount:
         await state.clear()
@@ -174,6 +182,7 @@ async def withdraw_bank(msg: Message, state: FSMContext):
         payout_name=holder,
         payout_bank=bank,
         source="bot",
+        fee=fee,
     )
     change_balance(msg.from_user.id, -amount, "hold", f"Заявка на вывод #{wid}")
     await state.clear()
@@ -186,6 +195,7 @@ async def withdraw_bank(msg: Message, state: FSMContext):
                 admin_id,
                 f"💸 <b>Новая заявка на вывод</b>\n"
                 f"#{wid} · {name} · <b>{fmt(amount)}</b> 💰\n"
+                f"Комиссия {fee_percent}%: <b>{fmt(fee)}</b> 💰 · к выплате: <b>{fmt(payout)}</b> 💰\n"
                 f"{requisites}\n\n"
                 f"Откройте /admin → «Заявки на вывод»",
             )
@@ -195,6 +205,8 @@ async def withdraw_bank(msg: Message, state: FSMContext):
     await msg.answer(
         f"✅ <b>Заявка на вывод #{wid} создана!</b>\n\n"
         f"<blockquote>Сумма: <b>{fmt(amount)}</b> 💰\n"
+        f"Комиссия {fee_percent}%: <b>{fmt(fee)}</b> 💰\n"
+        f"К выплате: <b>{fmt(payout)}</b> 💰\n"
         f"{requisites}</blockquote>\n\n"
         f"Средства заморожены до решения администратора. "
         f"Выплата придёт на указанные реквизиты.",

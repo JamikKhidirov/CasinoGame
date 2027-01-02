@@ -651,6 +651,11 @@ function Withdrawals({ onError, notify }) {
               </span>
               <span className="inline">
                 <strong>{fmt(row.amount)} 💰</strong>
+                {Number(row.fee || 0) > 0 ? (
+                  <span className="muted small">
+                    комиссия {fmt(row.fee)} 💰 · к выплате {fmt(row.amount - row.fee)} 💰
+                  </span>
+                ) : null}
                 {row.status === "pending" ? (
                   <>
                     <button type="button" className="btn btn-primary btn-small" onClick={() => resolve(row.id, true)}>
@@ -735,6 +740,8 @@ function Settings({ onError, notify }) {
     cardName: "",
     note: "",
     withdrawMin: 1000,
+    withdrawFee: 5,
+    commissionPercent: 0,
     withdrawNote: "",
   });
   const [busy, setBusy] = useState(false);
@@ -749,6 +756,8 @@ function Settings({ onError, notify }) {
         cardName: data.cardName || "",
         note: data.note || "",
         withdrawMin: data.withdrawMin || 1000,
+        withdrawFee: data.withdrawFeePercent ?? 5,
+        commissionPercent: data.commissionPercent ?? 0,
         withdrawNote: data.withdrawNote || "",
       });
     } catch (err) {
@@ -829,6 +838,22 @@ function Settings({ onError, notify }) {
           <input className="input" value={form.note} onChange={set("note")} />
         </label>
 
+        <h3 className="form-subtitle">Комиссии казино</h3>
+        <label className="field">
+          <span>Комиссия с выигрыша, % (0 — выключить)</span>
+          <input
+            className="input"
+            type="number"
+            min={0}
+            max={100}
+            value={form.commissionPercent}
+            onChange={set("commissionPercent")}
+          />
+        </label>
+        <p className="muted small">
+          Удерживается из банка при победе. Поставьте 0, чтобы отключить комиссию с выигрыша.
+        </p>
+
         <h3 className="form-subtitle">Вывод средств</h3>
         <label className="field">
           <span>Минимальная сумма вывода, 💰</span>
@@ -840,6 +865,21 @@ function Settings({ onError, notify }) {
             onChange={set("withdrawMin")}
           />
         </label>
+        <label className="field">
+          <span>Комиссия за вывод, % (по умолчанию 5%)</span>
+          <input
+            className="input"
+            type="number"
+            min={0}
+            max={100}
+            value={form.withdrawFee}
+            onChange={set("withdrawFee")}
+          />
+        </label>
+        <p className="muted small">
+          Комиссия удерживается из суммы вывода: игрок запрашивает вывод, а на реквизиты
+          приходит сумма за вычетом процента. Поставьте 0, чтобы отключить комиссию за вывод.
+        </p>
         <label className="field">
           <span>Подсказка при выводе (карта или счёт)</span>
           <input className="input" value={form.withdrawNote} onChange={set("withdrawNote")} />

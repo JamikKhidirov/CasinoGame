@@ -5,7 +5,6 @@ from aiogram.types import CallbackQuery, InlineKeyboardButton, InlineKeyboardMar
 
 import config
 from database import (
-    claim_daily,
     ensure_user,
     get_referrals,
     get_top_points,
@@ -109,7 +108,6 @@ async def cmd_start(msg: Message, state: FSMContext, command: CommandObject):
         f"{money_lines}"
         f"{site_line}"
         f"🌐 <b>Войти на сайт</b> — /site: бот пришлёт код для входа в веб-казино\n"
-        f"🎁 <b>/daily</b> — ежедневный бонус\n"
         f"👥 <b>Пригласи друга</b> — получи бонус за каждого",
         reply_markup=main_kb(),
     )
@@ -145,35 +143,6 @@ async def cmd_help(msg: Message, state: FSMContext):
         f"🎁 <b>Промокод</b> — активируйте бонусы через /promo.",
         reply_markup=main_kb(),
     )
-
-
-@router.message(Command("daily"))
-async def cmd_daily(msg: Message, state: FSMContext):
-    await state.clear()
-    ensure_user(msg.from_user.id, msg.from_user.username, msg.from_user.first_name)
-    user = get_user(msg.from_user.id)
-
-    import config as cfg
-    DAILY_AMOUNT = 500
-    COOLDOWN_HOURS = 24
-
-    ok, result = claim_daily(msg.from_user.id, DAILY_AMOUNT, COOLDOWN_HOURS)
-    if ok:
-        await msg.answer(
-            f"🎁 <b>Ежедневный бонус получен!</b>\n\n"
-            f"<blockquote>+{fmt(DAILY_AMOUNT)} 💰 на баланс\n"
-            f"Новый баланс: <b>{fmt(result)}</b> 💰</blockquote>\n\n"
-            f"Заходите через {COOLDOWN_HOURS} часов за следующим бонусом!",
-            reply_markup=main_kb(),
-        )
-    else:
-        hours = result // 3600
-        minutes = (result % 3600) // 60
-        await msg.answer(
-            f"⏳ Бонус уже получен сегодня.\n"
-            f"Следующий через <b>{hours} ч {minutes} мин</b>.",
-            reply_markup=main_kb(),
-        )
 
 
 @router.message(Command("ref"))

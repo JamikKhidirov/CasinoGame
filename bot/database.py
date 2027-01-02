@@ -179,6 +179,9 @@ def init_db() -> None:
             if column not in wd_cols:
                 conn.execute(f"ALTER TABLE withdrawals ADD COLUMN {column} TEXT")
                 conn.commit()
+        if "fee" not in wd_cols:
+            conn.execute("ALTER TABLE withdrawals ADD COLUMN fee INTEGER NOT NULL DEFAULT 0")
+            conn.commit()
         try:
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS referrals (
@@ -235,27 +238,6 @@ def ensure_user(user_id: int, username: str | None = None, first_name: str | Non
         )
         conn.commit()
         return get_user(user_id)
-
-
-def claim_daily(user_id: int, amount: int, cooldown_hours: int = 24) -> tuple[bool, int | None]:
-    """Выдаёт ежедневный бонус. Возвращает (успех, секунды до следующего или None)."""
-    now = int(time.time())
-    with _lock:
-        row = _get_conn().execute(
-            "SELECT last_daily FROM users WHERE id=?", (user_id,)
-        ).fetchone()
-        if row is None:
-            return False, None
-        last = row["last_daily"] or 0
-        if now - last < cooldown_hours * 3600:
-            remaining = cooldown_hours * 3600 - (now - last)
-            return False, remaining
-        new_bal = change_balance(user_id, amount, "daily", "Ежедневный бонус")
-        _get_conn().execute(
-            "UPDATE users SET last_daily=? WHERE id=?", (now, user_id)
-        )
-        _get_conn().commit()
-        return True, new_bal
 
 
 def set_referrer(user_id: int, referrer_id: int) -> bool:
@@ -600,13 +582,14 @@ def create_withdrawal(
     payout_name: str = "",
     payout_bank: str = "",
     source: str = "bot",
+    fee: int = 0,
 ) -> int:
     with _lock:
         cur = _get_conn().execute(
             "INSERT INTO withdrawals "
             "(user_id, amount, status, created_at, payout_method, payout_target, "
-            " payout_name, payout_bank, source) "
-            "VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?)",
+            " payout_name, payout_bank, source, fee) "
+            "VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 amount,
@@ -616,6 +599,7 @@ def create_withdrawal(
                 payout_name,
                 payout_bank,
                 source,
+                max(0, int(fee)),
             ),
         )
         _get_conn().commit()

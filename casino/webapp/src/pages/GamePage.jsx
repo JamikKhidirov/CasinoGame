@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom"
 import { useApp } from "../context/AppContext.jsx";
 import {
   COIN_SIDES,
+  DURAK_MODES,
   GAMES,
   OUTCOME,
   ROULETTE_COLORS,
@@ -22,6 +23,114 @@ import {
 import { getSocket } from "../lib/socket.js";
 
 const DICE_FACES = { 1: "⚀", 2: "⚁", 3: "⚂", 4: "⚃", 5: "⚄", 6: "⚅" };
+const DICE_PIPS = {
+  1: [4],
+  2: [0, 8],
+  3: [0, 4, 8],
+  4: [0, 2, 6, 8],
+  5: [0, 2, 4, 6, 8],
+  6: [0, 2, 3, 5, 6, 8],
+};
+
+function DiceCube({ value, idle = false }) {
+  const pips = DICE_PIPS[value] || [];
+  return (
+    <div
+      className={`dice-cube${idle ? " is-idle" : " anim-dice-roll"}`}
+      aria-label={idle ? "Кубик" : `Кубик: ${value}`}
+    >
+      {Array.from({ length: 9 }, (_, index) => (
+        <span key={index} className={`dice-pip-slot${pips.includes(index) ? " has-pip" : ""}`}>
+          <span className="dice-pip" />
+        </span>
+      ))}
+    </div>
+  );
+}
+
+function DartShot({ value }) {
+  const hit = Number(value) > 0;
+  const offset = hit ? Math.max(7, 44 - Number(value) * 7.5) : 47;
+  const angle = (-38 * Math.PI) / 180;
+  const left = 50 + Math.cos(angle) * offset;
+  const top = 50 + Math.sin(angle) * offset;
+  return (
+    <div className="sport-stage dart-stage">
+      <div className="dartboard" aria-hidden="true">
+        <span
+          className={`dart-pin${hit ? " hit" : " miss"}`}
+          style={{ left: `${left}%`, top: `${top}%` }}
+        />
+      </div>
+      <span className="sport-caption">{hit ? `${value} очк.` : "Мимо"}</span>
+    </div>
+  );
+}
+
+function FootballShot({ value }) {
+  const goal = Number(value) > 3;
+  return (
+    <div className={`sport-stage football-stage${goal ? " is-goal" : " is-miss"}`}>
+      <div className="football-goal" aria-hidden="true">
+        <span className="goal-net" />
+      </div>
+      <span className="football-ball" aria-hidden="true">⚽</span>
+      <span className="sport-caption">{goal ? "ГОЛ! ⚽" : "Мимо"}</span>
+    </div>
+  );
+}
+
+function BasketballShot({ value }) {
+  const goal = Number(value) > 3;
+  return (
+    <div className={`sport-stage basketball-stage${goal ? " is-goal" : " is-miss"}`}>
+      <div className="basketball-hoop" aria-hidden="true">
+        <span className="hoop-board" />
+        <span className="hoop-rim" />
+        <span className="hoop-net" />
+      </div>
+      <span className="basketball-ball" aria-hidden="true">🏀</span>
+      <span className="sport-caption">{goal ? "Попадание! 🏀" : "Мимо"}</span>
+    </div>
+  );
+}
+
+function BowlingRoll({ value }) {
+  const knocked = Math.max(0, Math.min(6, Number(value) || 0));
+  return (
+    <div className="sport-stage bowling-stage">
+      <div className="bowling-lane" aria-hidden="true">
+        <div className="bowling-pins">
+          {Array.from({ length: 6 }, (_, index) => (
+            <span
+              key={index}
+              className={`bowling-pin pin-${index + 1}${index < knocked ? " is-knocked" : ""}`}
+              style={{ animationDelay: `${0.35 + index * 0.06}s` }}
+            />
+          ))}
+        </div>
+        <span className="bowling-ball">●</span>
+      </div>
+      <span className="sport-caption">{value} кегл.</span>
+    </div>
+  );
+}
+
+function WheelSpin({ value }) {
+  const sector = Number(value) || 0;
+  const end = 1440 - (sector * 30 + 15);
+  return (
+    <div className="sport-stage wheel-stage">
+      <div className="wheel-wrap" aria-hidden="true">
+        <span className="wheel-pointer" />
+        <div className="wheel-disc" style={{ "--wheel-end": `${end}deg` }}>
+          <span className="wheel-hub" />
+        </div>
+      </div>
+      <span className="sport-caption">Сектор {sector}</span>
+    </div>
+  );
+}
 
 const ACTION_LABELS = {
   dice: "бросьте кубик",
@@ -30,6 +139,7 @@ const ACTION_LABELS = {
   basketball: "бросьте мяч",
   bowling: "бросьте шар",
   slot: "крутите барабаны",
+  wheel: "крутите колесо",
 };
 
 const ROLL_LABELS = {
@@ -39,6 +149,7 @@ const ROLL_LABELS = {
   basketball: "🏀 Бросить мяч",
   bowling: "🎳 Бросить шар",
   slot: "🎰 Крутить барабаны",
+  wheel: "🎡 Крутить колесо",
 };
 
 const CHOICE_OPTIONS = {
@@ -101,7 +212,7 @@ function playerStatus(room, player) {
     if (room.defender === player.id) return "Отбивается";
     return "Помогает";
   }
-  if (room.gameType === "tictactoe") {
+  if (room.gameType === "tictactoe" || room.gameType === "connect4") {
     if (room.currentTurn === player.id && room.status === "playing") return `Ходит ${player.mark || ""}`;
     return `Знак ${player.mark || "—"}`;
   }
@@ -223,13 +334,61 @@ function LuckResult({ room, player, active }) {
   if (gameType === "dice") {
     if (!has) {
       return (
-        <div className={`luck-emoji waiting${active ? " active" : ""}`}>🎲</div>
+        <div className={`luck-result dice-result waiting${active ? " active" : ""}`}>
+          <DiceCube idle />
+          <span className="luck-value muted">Бросок…</span>
+        </div>
       );
     }
     return (
       <div key={String(value)} className="luck-result dice-result">
-        <span className="die-face anim-dice-roll">{DICE_FACES[value] || "🎲"}</span>
+        <DiceCube value={value} />
         <span className="luck-value">{value}</span>
+      </div>
+    );
+  }
+
+  if (gameType === "dart") {
+    if (!has) return <div className={`luck-emoji waiting${active ? " active" : ""}`}>🎯</div>;
+    return (
+      <div key={String(value)} className="luck-result">
+        <DartShot value={value} />
+      </div>
+    );
+  }
+
+  if (gameType === "football") {
+    if (!has) return <div className={`luck-emoji waiting${active ? " active" : ""}`}>⚽</div>;
+    return (
+      <div key={String(value)} className="luck-result">
+        <FootballShot value={value} />
+      </div>
+    );
+  }
+
+  if (gameType === "basketball") {
+    if (!has) return <div className={`luck-emoji waiting${active ? " active" : ""}`}>🏀</div>;
+    return (
+      <div key={String(value)} className="luck-result">
+        <BasketballShot value={value} />
+      </div>
+    );
+  }
+
+  if (gameType === "bowling") {
+    if (!has) return <div className={`luck-emoji waiting${active ? " active" : ""}`}>🎳</div>;
+    return (
+      <div key={String(value)} className="luck-result">
+        <BowlingRoll value={value} />
+      </div>
+    );
+  }
+
+  if (gameType === "wheel") {
+    if (!has) return <div className={`luck-emoji waiting${active ? " active" : ""}`}>🎡</div>;
+    return (
+      <div key={String(value)} className="luck-result">
+        <WheelSpin value={value} />
       </div>
     );
   }
@@ -405,13 +564,80 @@ function TicTacToeBoard({ room, me, isMyTurn, actionBusy, act }) {
   );
 }
 
+function Connect4Board({ room, me, isMyTurn, actionBusy, act }) {
+  const board = room.connect4 || Array(42).fill(null);
+  const winning = new Set(room.winningLine || []);
+  const xPlayer = room.players.find((p) => p.mark === "X");
+  const oPlayer = room.players.find((p) => p.mark === "O");
+  const hint = isMyTurn
+    ? `Ваш ход — бросьте фишку ${me?.mark === "O" ? "🟡" : "🔴"} в столбец`
+    : `Ход: ${nameOf(room, room.currentTurn)}`;
+
+  const canDrop = (col) => {
+    if (!isMyTurn || actionBusy) return false;
+    for (let row = 0; row < 6; row += 1) {
+      if (!board[row * 7 + col]) return true;
+    }
+    return false;
+  };
+
+  return (
+    <section className="card ttt-card c4-card">
+      <div className="ttt-players">
+        <div className={`ttt-player${xPlayer?.id === room.yourId ? " is-me" : ""}${room.currentTurn === xPlayer?.id ? " is-turn" : ""}`}>
+          <span className="c4-chip-mark x">●</span>
+          <span>{xPlayer?.name || "Игрок X"}{xPlayer?.id === room.yourId ? " (вы)" : ""}</span>
+        </div>
+        <span className="muted small">против</span>
+        <div className={`ttt-player${oPlayer?.id === room.yourId ? " is-me" : ""}${room.currentTurn === oPlayer?.id ? " is-turn" : ""}`}>
+          <span className="c4-chip-mark o">●</span>
+          <span>{oPlayer?.name || "Игрок O"}{oPlayer?.id === room.yourId ? " (вы)" : ""}</span>
+        </div>
+      </div>
+
+      <div className="c4-board" role="grid" aria-label="Поле четыре в ряд">
+        {Array.from({ length: 7 }, (_, col) => (
+          <button
+            key={`drop-${col}`}
+            type="button"
+            className="c4-drop"
+            disabled={!canDrop(col)}
+            onClick={() => act("drop", null, { column: col })}
+            aria-label={`Бросить фишку в столбец ${col + 1}`}
+          >
+            ▼
+          </button>
+        ))}
+        {board.map((cell, index) => {
+          const col = index % 7;
+          const playable = cell === null && canDrop(col);
+          return (
+            <button
+              key={index}
+              type="button"
+              role="gridcell"
+              className={`c4-cell${cell === "X" ? " x" : cell === "O" ? " o" : ""}${winning.has(index) ? " is-win" : ""}${playable ? " is-playable" : ""}`}
+              disabled={!playable}
+              onClick={() => act("drop", null, { column: col })}
+              aria-label={`Столбец ${col + 1}, строка ${Math.floor(index / 7) + 1}${cell ? `: ${cell}` : ""}`}
+            >
+              {cell ? <span className="c4-chip" /> : null}
+            </button>
+          );
+        })}
+      </div>
+      <p className="muted small ttt-hint">{hint}</p>
+    </section>
+  );
+}
+
 function Confetti() {
   const pieces = useMemo(
     () => Array.from({ length: 36 }, (_, index) => ({
       left: `${Math.random() * 100}%`,
       delay: `${Math.random() * 0.7}s`,
       duration: `${1.5 + Math.random() * 1.4}s`,
-      color: ["#60a5fa", "#a78bfa", "#f472b6", "#34d399", "#fbbf24"][index % 5],
+      color: ["#ff4d2e", "#2947ff", "#c9f53f", "#ffc83d", "#ff8fc7"][index % 5],
       rotate: `${Math.random() * 360}deg`,
     })),
     []
@@ -428,7 +654,7 @@ function Confetti() {
 function resultDetail(room, player, result) {
   if (room.gameType === "blackjack") return `Очки: ${result.score ?? player.score ?? "—"}`;
   if (room.gameType === "durak") return `Карт осталось: ${result.cardsLeft ?? player.handCount ?? 0}`;
-  if (room.gameType === "tictactoe") return `Знак: ${player.mark || "—"}`;
+  if (room.gameType === "tictactoe" || room.gameType === "connect4") return `Знак: ${player.mark || "—"}`;
   if (room.gameType === "coin") {
     const pick = result.dice ?? player.dice;
     return `Выбор: ${gameValueLabel("coin", pick)} · Выпало: ${gameValueLabel("coin", room.coinFlip)}`;
@@ -465,6 +691,9 @@ function statusLine(room) {
   }
   if (room.gameType === "tictactoe") {
     return isMyTurn ? "Ваш ход — выберите клетку" : `Ход: ${nameOf(room, room.currentTurn)}`;
+  }
+  if (room.gameType === "connect4") {
+    return isMyTurn ? "Ваш ход — выберите столбец" : `Ход: ${nameOf(room, room.currentTurn)}`;
   }
   if (room.gameType === "coin") {
     return isMyTurn ? "Ваш ход: выберите орёл или решку" : `Выбирает: ${nameOf(room, room.currentTurn)}`;
@@ -534,6 +763,15 @@ function DurakBoard({ room, me, isMyTurn, actionBusy, act, notify }) {
     && ranks.size > 0;
   const helperHasToss = canHelperToss && hand.some((card) => ranks.has(card.name));
 
+  const mode = room.durakMode || "classic";
+  const canTransfer = mode === "transfer"
+    && isDefender
+    && isMyTurn
+    && table.length > 0
+    && table.length < 6
+    && !table.some((pair) => pair.defend);
+  const transferCard = (card) => canTransfer && ranks.has(card.name);
+
   const canPlay = (card) => {
     if (actionBusy) return false;
     if (isAttacker) {
@@ -542,14 +780,20 @@ function DurakBoard({ room, me, isMyTurn, actionBusy, act, notify }) {
       return ranks.size ? ranks.has(card.name) : true;
     }
     if (isDefender) {
-      if (!isMyTurn || !undefendedPair) return false;
+      if (!isMyTurn) return false;
+      if (transferCard(card)) return true;
+      if (!undefendedPair) return false;
       return cardBeats(card, undefendedPair.attack, room.trump?.suit);
     }
     return canHelperToss && ranks.has(card.name);
   };
 
   const hint = isDefender
-    ? (isMyTurn ? "Побейте карту подходящей картой или возьмите" : "Ждём защиту соперника")
+    ? (isMyTurn
+      ? (canTransfer
+        ? "Побейте карту, переведите кон картой того же достоинства или возьмите"
+        : "Побейте карту подходящей картой или возьмите")
+      : "Ждём защиту соперника")
     : isAttacker
       ? (isMyTurn
         ? (table.length
@@ -570,13 +814,19 @@ function DurakBoard({ room, me, isMyTurn, actionBusy, act, notify }) {
       return;
     }
     if (isAttacker) act("attack", cardId);
-    else if (isDefender) act("defend", cardId);
+    else if (isDefender) {
+      const card = hand.find((item) => item.id === cardId);
+      act(card && transferCard(card) ? "transfer" : "defend", cardId);
+    }
   };
 
   return (
     <>
       <section className="card durak-table-card">
         <div className="table-meta">
+          <span className="meta-chip">
+            Режим: <strong>{DURAK_MODES[mode]?.label || "Подкидной"}</strong>
+          </span>
           <span className="meta-chip">
             Козырь: <strong className={trumpRed ? "red" : ""}>{trump}</strong>
           </span>
@@ -1139,6 +1389,16 @@ export default function GamePage() {
 
           {room.gameType === "tictactoe" ? (
             <TicTacToeBoard
+              room={room}
+              me={me}
+              isMyTurn={isMyTurn}
+              actionBusy={actionBusy}
+              act={act}
+            />
+          ) : null}
+
+          {room.gameType === "connect4" ? (
+            <Connect4Board
               room={room}
               me={me}
               isMyTurn={isMyTurn}

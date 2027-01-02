@@ -83,7 +83,10 @@ export default function DonatePage() {
           bank,
         },
       });
-      notify(`Заявка на вывод #${data.id} создана — средства заморожены`, "success");
+      notify(
+        `Заявка на вывод #${data.id} создана: к выплате ${fmt(data.payoutAmount ?? data.amount)} 💰 (комиссия ${fmt(data.fee ?? 0)} 💰)`,
+        "success"
+      );
       setTarget("");
       setHolder("");
       setBank("");
@@ -215,7 +218,15 @@ export default function DonatePage() {
         </div>
         <p className="muted small">
           Укажите реквизиты — администратор переведёт деньги и подтвердит заявку. Сумма
-          замораживается на балансе до решения.
+          замораживается на балансе до решения. Комиссия за вывод:{" "}
+          <strong>{info?.withdrawFeePercent ?? 5}%</strong>
+          {Number(withdrawAmount) > 0 ? (
+            <>
+              {" "}— комиссия {fmt(Math.floor((Number(withdrawAmount) * (info?.withdrawFeePercent ?? 5)) / 100))} 💰,
+              к выплате {fmt(Number(withdrawAmount) - Math.floor((Number(withdrawAmount) * (info?.withdrawFeePercent ?? 5)) / 100))} 💰
+            </>
+          ) : null}
+          .
         </p>
 
         <form className="stack" onSubmit={submitWithdraw}>
@@ -351,6 +362,11 @@ export default function DonatePage() {
                     </span>
                     <span className="inline">
                       <strong>{fmt(row.amount)} 💰</strong>
+                      {Number(row.fee || 0) > 0 ? (
+                        <span className="muted small">
+                          к выплате {fmt(row.amount - row.fee)} 💰
+                        </span>
+                      ) : null}
                       <span className={`badge ${row.status}`}>
                         {DEPOSIT_STATUS[row.status] || row.status}
                       </span>

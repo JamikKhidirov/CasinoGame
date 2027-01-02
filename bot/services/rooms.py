@@ -338,9 +338,10 @@ class RoomManager:
         g = GAMES[room.game_key]
         p1, p2 = room.players
         cur = "⭐" if room.points else "💰"
+        commission_percent = max(0, min(100, config.get_runtime_int("COMMISSION_PERCENT", config.COMMISSION_PERCENT)))
         commission = ""
-        if config.COMMISSION_PERCENT > 0:
-            commission = f"\n🏦 Комиссия казино: <b>{config.COMMISSION_PERCENT}%</b>"
+        if commission_percent > 0:
+            commission = f"\n🏦 Комиссия казино: <b>{commission_percent}%</b>"
         head = (
             f"{g['emoji']} <b>{g['name']}</b>\n"
             f"<blockquote>"
@@ -515,10 +516,17 @@ class RoomManager:
 
     @staticmethod
     def _goal_label(game_key: str, value: int) -> str | None:
-        """Футбол/баскетбол: 3 и больше — гол, 2 и меньше — мимо."""
+        """Футбол/баскетбол: больше 3 (4 или 5) — гол, 3 и меньше — мимо."""
         if game_key in ("football", "basketball"):
-            return "Гол ⚽" if value >= 3 else "Не гол ❌"
+            return "Гол ⚽" if value > 3 else "Мимо ❌"
         return None
+
+    @staticmethod
+    def _goal_score(game_key: str, value: int) -> int:
+        """Для футбола и баскетбола сравниваем именно голы (0/1), а не очки."""
+        if game_key in ("football", "basketball"):
+            return 1 if value > 3 else 0
+        return value
 
     @staticmethod
     def _record_stats(room: Room, results: dict[int, tuple[str, int]]) -> None:
@@ -548,7 +556,8 @@ class RoomManager:
         room.move_task = None
         g = GAMES[room.game_key]
         pot = room.bet * 2
-        commission = int(pot * config.COMMISSION_PERCENT / 100)
+        commission_percent = max(0, min(100, config.get_runtime_int("COMMISSION_PERCENT", config.COMMISSION_PERCENT)))
+        commission = int(pot * commission_percent / 100)
         prize = pot - commission
         cur = "⭐" if room.points else "💰"
         header = (
@@ -603,6 +612,8 @@ class RoomManager:
         else:
             p1, p2 = room.players
             v1, v2 = room.moves[p1], room.moves[p2]
+            c1 = self._goal_score(room.game_key, v1)
+            c2 = self._goal_score(room.game_key, v2)
             line1 = f"{self._name(room, p1)} — <b>{self._turn_line(room, p1)}</b>"
             line2 = f"{self._name(room, p2)} — <b>{self._turn_line(room, p2)}</b>"
             text = (
@@ -610,7 +621,7 @@ class RoomManager:
                 f"📊 <b>Результаты</b>\n"
                 f"<blockquote>{line1}\n{line2}</blockquote>\n\n"
             )
-            if v1 == v2:
+            if c1 == c2:
                 for p in room.players:
                     room._refund(p, room.bet, f"Ничья в комнате {room.room_id}")
                 self._record_stats(room, {p: ("tie", 0) for p in room.players})
@@ -620,7 +631,7 @@ class RoomManager:
                 else:
                     text += "🤝 <b>Ничья</b> — ставки возвращены."
             else:
-                w = p1 if v1 > v2 else p2
+                w = p1 if c1 > c2 else p2
                 l = p2 if w == p1 else p1
                 room.winner_id = w
                 room._pay(w, prize, f"Победа в комнате {room.room_id}")
@@ -659,7 +670,8 @@ class RoomManager:
         winner = self._opponent(room, user_id)
         room.winner_id = winner
         pot = room.bet * 2
-        commission = int(pot * config.COMMISSION_PERCENT / 100)
+        commission_percent = max(0, min(100, config.get_runtime_int("COMMISSION_PERCENT", config.COMMISSION_PERCENT)))
+        commission = int(pot * commission_percent / 100)
         prize = pot - commission
         room._pay(winner, prize, f"Победа (соперник сдался) в комнате {room.room_id}")
         self._record_stats(room, {winner: ("win", prize - room.bet), user_id: ("lose", -room.bet)})

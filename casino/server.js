@@ -92,9 +92,32 @@ const GAME_CONFIG = {
   slot: { title: "Слот", maxPlayers: 6 },
   coin: { title: "Монетка", maxPlayers: 6 },
   roulette: { title: "Рулетка", maxPlayers: 6 },
+  connect4: { title: "Четыре в ряд", maxPlayers: 2 },
+  wheel: { title: "Колесо фортуны", maxPlayers: 6 },
 };
 const GAME_TYPES = new Set(Object.keys(GAME_CONFIG));
-const LUCK_GAMES = new Set(["dice", "dart", "football", "basketball", "bowling", "slot"]);
+const LUCK_GAMES = new Set(["dice", "dart", "football", "basketball", "bowling", "slot", "wheel"]);
+const DURAK_MODES = new Set(["classic", "transfer", "no_trump"]);
+const CONNECT4_COLS = 7;
+const CONNECT4_ROWS = 6;
+const CONNECT4_LINES = (() => {
+  const lines = [];
+  for (let r = 0; r < CONNECT4_ROWS; r += 1) {
+    for (let c = 0; c < CONNECT4_COLS; c += 1) {
+      for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+        const cells = [];
+        for (let k = 0; k < 4; k += 1) {
+          const rr = r + dr * k;
+          const cc = c + dc * k;
+          if (rr < 0 || rr >= CONNECT4_ROWS || cc < 0 || cc >= CONNECT4_COLS) break;
+          cells.push(rr * CONNECT4_COLS + cc);
+        }
+        if (cells.length === 4) lines.push(cells);
+      }
+    }
+  }
+  return lines;
+})();
 const CHOICE_GAMES = new Set(["coin", "roulette", "rps"]);
 const ROULETTE_RED = new Set([
   1, 3, 5, 7, 9, 12, 14, 16, 18, 19, 21, 23, 25, 27, 30, 32, 34, 36,
@@ -132,6 +155,8 @@ function rollGameValue(gameType) {
     case "slot":
       // Три барабана по 4 позиции = 64 комбинации (0..63).
       return crypto.randomInt(0, 64);
+    case "wheel":
+      return crypto.randomInt(0, 12);
     default:
       return crypto.randomInt(1, 7);
   }
@@ -335,7 +360,8 @@ async function initDb() {
       payout_target TEXT,
       payout_name TEXT,
       payout_bank TEXT,
-      source TEXT
+      source TEXT,
+      fee INTEGER NOT NULL DEFAULT 0
     )
   `);
   await dbRun(`
@@ -373,6 +399,7 @@ async function initDb() {
     ["payout_name", "TEXT"],
     ["payout_bank", "TEXT"],
     ["source", "TEXT"],
+    ["fee", "INTEGER NOT NULL DEFAULT 0"],
   ]) {
     if (!withdrawalColumnNames.has(name)) {
       await dbRun(`ALTER TABLE withdrawals ADD COLUMN ${name} ${type}`);
@@ -621,13 +648,29 @@ function funModeMessage() {
   return "Сейчас режим «Развлечение»: играем ради веселья, пополнения и выводы отключены.";
 }
 
+async function getCommissionPercent() {
+  let percent = Number.parseInt(
+    await getSetting("COMMISSION_PERCENT", process.env.COMMISSION_PERCENT || "0"),
+    10
+  );
+  if (!Number.isFinite(percent)) percent = 0;
+  return Math.max(0, Math.min(100, percent));
+}
+
 async function withdrawInfo() {
   const min = Math.max(1, Number.parseInt(
     await getSetting("WITHDRAW_MIN", process.env.WITHDRAW_MIN || "1000"),
     10
   ) || 1000);
+  let feePercent = Number.parseInt(
+    await getSetting("WITHDRAW_FEE_PERCENT", process.env.WITHDRAW_FEE_PERCENT || "5"),
+    10
+  );
+  if (!Number.isFinite(feePercent)) feePercent = 5;
+  feePercent = Math.max(0, Math.min(100, feePercent));
   return {
     withdrawMin: min,
+    withdrawFeePercent: feePercent,
     withdrawNote: await getSetting(
       "WITHDRAW_NOTE",
       process.env.WITHDRAW_NOTE
@@ -729,6 +772,8 @@ class Room {
     this.roulette = null;
     this.board = Array(9).fill(null);
     this.winningLine = null;
+    this.connect4 = Array(CONNECT4_COLS * CONNECT4_ROWS).fill(null);
+    this.durakMode = DURAK_MODES.has(options.durakMode) ? options.durakMode : "classic";
     this.attacker = null;
     this.defender = null;
     this.betsReserved = false;
@@ -839,6 +884,8 @@ class Room {
       roulette: this.roulette,
       board: this.board,
       winningLine: this.winningLine,
+      connect4: this.connect4,
+      durakMode: this.durakMode,
       attacker: this.attacker,
       defender: this.defender,
       betsReserved: this.betsReserved,
@@ -867,6 +914,10 @@ class Room {
       ? state.board
       : Array(9).fill(null);
     room.winningLine = Array.isArray(state.winningLine) ? state.winningLine : null;
+    room.connect4 = Array.isArray(state.connect4) && state.connect4.length === CONNECT4_COLS * CONNECT4_ROWS
+      ? state.connect4
+      : Array(CONNECT4_COLS * CONNECT4_ROWS).fill(null);
+    room.durakMode = DURAK_MODES.has(state.durakMode) ? state.durakMode : "classic";
     room.attacker = state.attacker || null;
     room.defender = state.defender || null;
     room.betsReserved = Boolean(state.betsReserved);
@@ -912,6 +963,8 @@ class Room {
       roulette: this.roulette,
       board: this.board,
       winningLine: this.winningLine,
+      connect4: this.connect4,
+      durakMode: this.durakMode,
       attacker: this.attacker,
       defender: this.defender,
       table: this.table,
@@ -1128,6 +1181,10 @@ async function botTurn(room) {
     const opponent = room.playerList().find((p) => p.id !== bot.id);
     const cell = ticTacToeChooseCell(room.board, bot.mark, opponent?.mark);
     if (cell !== null) handleTicTacToeAction(room, bot, "move", cell);
+  } else if (room.gameType === "connect4") {
+    const opponent = room.playerList().find((p) => p.id !== bot.id);
+    const column = connect4ChooseColumn(room.connect4, bot.mark, opponent?.mark);
+    if (column >= 0) handleConnect4Action(room, bot, "drop", column);
   } else if (LUCK_GAMES.has(room.gameType)) {
     if (room.diceRolls[bot.id] === undefined) handleDiceAction(room, bot, "roll");
   } else if (room.gameType === "durak") {
@@ -1236,7 +1293,7 @@ function initDurak(room) {
     player.mark = null;
     for (let i = 0; i < 6 && room.deck.length; i++) player.hand.push(room.deck.pop());
   }
-  room.trump = room.deck.length ? room.deck[0] : null;
+  room.trump = room.durakMode === "no_trump" ? null : (room.deck.length ? room.deck[0] : null);
   const players = room.playerList();
   room.attacker = players[0]?.id ?? null;
   room.defender = players[1]?.id ?? null;
@@ -1414,6 +1471,96 @@ function handleTicTacToeAction(room, player, action, cell) {
   return null;
 }
 
+/* --------------------------- Четыре в ряд -------------------------- */
+function initConnect4(room) {
+  room.connect4 = Array(CONNECT4_COLS * CONNECT4_ROWS).fill(null);
+  room.winningLine = null;
+  room.board = Array(9).fill(null);
+  room.deck = [];
+  room.table = [];
+  room.trump = null;
+  room.diceRolls = {};
+  room.roulette = null;
+  room.coinFlip = null;
+  room.winner = [];
+  room.results = {};
+  room.settled = false;
+  const players = room.playerList();
+  for (let i = 0; i < players.length; i += 1) {
+    const player = players[i];
+    player.hand = [];
+    player.out = false;
+    player.stood = false;
+    player.busted = false;
+    player.dice = null;
+    player.mark = i === 0 ? "X" : i === 1 ? "O" : null;
+  }
+  room.currentTurn = players[0]?.id ?? null;
+  scheduleTurn(room);
+}
+
+function connect4DropRow(board, column) {
+  for (let row = CONNECT4_ROWS - 1; row >= 0; row -= 1) {
+    const index = row * CONNECT4_COLS + column;
+    if (!board[index]) return row;
+  }
+  return -1;
+}
+
+function handleConnect4Action(room, player, action, columnRaw) {
+  if (room.currentTurn !== player.id) return "Сейчас не ваш ход";
+  if (action !== "drop" && action !== "move") return "Неизвестное действие";
+  const column = Number(columnRaw);
+  if (!Number.isInteger(column) || column < 0 || column >= CONNECT4_COLS) return "Некорректный столбец";
+  const board = room.connect4.slice();
+  const row = connect4DropRow(board, column);
+  if (row < 0) return "Столбец заполнен";
+  const mark = player.mark || (room.playerList()[0]?.id === player.id ? "X" : "O");
+  board[row * CONNECT4_COLS + column] = mark;
+  room.connect4 = board;
+
+  const winLine = CONNECT4_LINES.find(([a, b, c, d]) =>
+    board[a] && board[a] === board[b] && board[a] === board[c] && board[a] === board[d]
+  );
+  if (winLine) {
+    room.winningLine = winLine;
+    settleRoom(room, [player.id], "Четыре в ряд").catch((err) => console.error("finishC4:", err));
+    return null;
+  }
+  if (board.every(Boolean)) {
+    settleRoom(room, room.playerList().map((p) => p.id), "Четыре в ряд")
+      .catch((err) => console.error("finishC4:", err));
+    return null;
+  }
+  const next = room.playerList().find((p) => p.id !== player.id);
+  room.currentTurn = next?.id ?? null;
+  if (room.currentTurn) scheduleTurn(room);
+  return null;
+}
+
+function connect4ChooseColumn(board, mark, opponentMark) {
+  const winningMove = (who) => {
+    for (let col = 0; col < CONNECT4_COLS; col += 1) {
+      const row = connect4DropRow(board, col);
+      if (row < 0) continue;
+      const probe = board.slice();
+      probe[row * CONNECT4_COLS + col] = who;
+      const win = CONNECT4_LINES.some(([a, b, c, d]) =>
+        probe[a] && probe[a] === probe[b] && probe[a] === probe[c] && probe[a] === probe[d]
+      );
+      if (win) return col;
+    }
+    return -1;
+  };
+  const win = winningMove(mark);
+  if (win >= 0) return win;
+  const block = winningMove(opponentMark);
+  if (block >= 0) return block;
+  const order = [3, 2, 4, 1, 5, 0, 6];
+  const available = order.filter((col) => connect4DropRow(board, col) >= 0);
+  return available.length ? available[crypto.randomInt(available.length)] : -1;
+}
+
 async function finishDice(room) {
   if (room.status !== "playing" || room.settled) return;
   const players = room.playerList();
@@ -1459,10 +1606,14 @@ async function finishDice(room) {
     return;
   }
 
-  const scored = players.map((p) => ({
-    id: p.id,
-    value: Number(room.diceRolls[p.id] ?? 0),
-  }));
+  const goalGame = room.gameType === "football" || room.gameType === "basketball";
+  const scored = players.map((p) => {
+    const raw = Number(room.diceRolls[p.id] ?? 0);
+    return {
+      id: p.id,
+      value: goalGame ? (raw > 3 ? 1 : 0) : raw,
+    };
+  });
   const best = scored.length ? Math.max(...scored.map((s) => s.value)) : 0;
   const winners = scored.filter((s) => s.value === best).map((s) => s.id);
   await settleRoom(room, winners, title);
@@ -1500,9 +1651,10 @@ async function settleRoom(room, winnerIds, reason) {
   // При ничьей (победили все реальные игроки) и в игре один на один с ботом
   // комиссия не берётся: игрок просто получает свои ставки обратно.
   const fullTie = payingHumans.length > 0 && paidWinners.length === payingHumans.length;
+  const commissionPercent = await getCommissionPercent();
   const commission = payingHumans.length <= 1 || fullTie
     ? 0
-    : Math.max(0, Math.floor((pool * COMMISSION_PERCENT) / 100));
+    : Math.max(0, Math.floor((pool * commissionPercent) / 100));
   const prize = Math.max(0, pool - commission);
   const share = paidWinners.length ? Math.floor(prize / paidWinners.length) : 0;
   let extra = paidWinners.length ? prize - share * paidWinners.length : 0;
@@ -1649,7 +1801,7 @@ async function startRoom(room) {
   if (room.players.size > gameMaxPlayers(room.gameType)) {
     return { ok: false, error: "Слишком много игроков для этой игры" };
   }
-  if ((room.gameType === "tictactoe" || room.gameType === "rps") && room.players.size !== 2) {
+  if ((room.gameType === "tictactoe" || room.gameType === "rps" || room.gameType === "connect4") && room.players.size !== 2) {
     return { ok: false, error: "В эту игру играют ровно вдвоём" };
   }
 
@@ -1670,6 +1822,7 @@ async function startRoom(room) {
     if (room.gameType === "blackjack") initBlackjack(room);
     else if (room.gameType === "durak") initDurak(room);
     else if (room.gameType === "tictactoe") initTicTacToe(room);
+    else if (room.gameType === "connect4") initConnect4(room);
     else initDice(room);
   } catch (err) {
     console.error("init game:", err);
@@ -1718,6 +1871,10 @@ async function autoTurn(room) {
     const opponent = room.playerList().find((p) => p.id !== player.id);
     const cell = ticTacToeChooseCell(room.board, player.mark, opponent?.mark);
     if (cell !== null) handleTicTacToeAction(room, player, "move", cell);
+  } else if (room.gameType === "connect4") {
+    const opponent = room.playerList().find((p) => p.id !== player.id);
+    const column = connect4ChooseColumn(room.connect4, player.mark, opponent?.mark);
+    if (column >= 0) handleConnect4Action(room, player, "drop", column);
   } else if (LUCK_GAMES.has(room.gameType)) {
     if (room.diceRolls[player.id] === undefined) {
       const value = rollGameValue(room.gameType);
@@ -1810,6 +1967,27 @@ function handleDurakAction(room, player, action, cardId) {
   }
 
   if (room.currentTurn !== player.id) return "Сейчас не ваш ход";
+
+  if (action === "transfer") {
+    if (room.durakMode !== "transfer") return "Перевод доступен только в переводном дураке";
+    if (player.id !== room.defender) return "Переводить может только защищающийся";
+    if (!room.table.length) return "Нечего переводить";
+    if (room.table.some((pair) => pair.defend)) return "Переводить можно только неотбитые карты";
+    if (room.table.length >= 6) return "Больше 6 карт в кону не положить";
+    const card = player.hand.find((c) => c.id === cardId);
+    if (!card) return "Карта не найдена";
+    const ranks = new Set(room.table.map((pair) => pair.attack.name));
+    if (!ranks.has(card.name)) return "Для перевода нужна карта того же достоинства";
+    const nextDefender = nextActiveId(room, player.id);
+    if (!nextDefender || nextDefender === player.id) return "Переводить некому";
+    player.hand = player.hand.filter((c) => c.id !== cardId);
+    room.table.push({ attack: card, defend: null });
+    room.attacker = player.id;
+    room.defender = nextDefender;
+    room.currentTurn = nextDefender;
+    scheduleTurn(room);
+    return null;
+  }
 
   if (action === "defend") {
     if (player.id !== room.defender) return "Сейчас отбивается другой игрок";
@@ -1947,7 +2125,13 @@ io.on("connection", (socket) => {
         const bet = Math.min(MAX_BET, Math.max(MIN_BET, Number.parseInt(data.bet, 10) || 100));
         const maxPlayers = normalizeMaxPlayers(gameType, data.maxPlayers);
         const roomId = generateRoomId();
-        room = new Room(roomId, { gameType, bet, maxPlayers, creatorId: userId });
+        room = new Room(roomId, {
+          gameType,
+          bet,
+          maxPlayers,
+          creatorId: userId,
+          durakMode: data.durakMode,
+        });
         room.addPlayer(userId, name, true);
         rooms.set(roomId, room);
       }
@@ -2081,6 +2265,7 @@ io.on("connection", (socket) => {
       room.roulette = null;
       room.board = Array(9).fill(null);
       room.winningLine = null;
+      room.connect4 = Array(CONNECT4_COLS * CONNECT4_ROWS).fill(null);
       for (const player of room.playerList()) {
         player.hand = [];
         player.score = 0;
@@ -2117,6 +2302,8 @@ io.on("connection", (socket) => {
         error = handleDurakAction(room, player, data.action, data.cardId);
       } else if (room.gameType === "tictactoe") {
         error = handleTicTacToeAction(room, player, data.action, data.cell);
+      } else if (room.gameType === "connect4") {
+        error = handleConnect4Action(room, player, data.action, data.column ?? data.cell);
       } else if (CHOICE_GAMES.has(room.gameType) || LUCK_GAMES.has(room.gameType)) {
         error = handleDiceAction(room, player, data.action, data.side ?? data.choice);
       }
@@ -2628,7 +2815,7 @@ app.get("/api/donate/info", async (req, res) => {
       );
       withdrawals = await dbAll(
         `SELECT id, amount, status, created_at, processed_at, payout_method,
-                payout_target, payout_name, payout_bank, source
+                payout_target, payout_name, payout_bank, source, fee
            FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 10`,
         [user.id]
       );
@@ -2647,7 +2834,7 @@ app.get("/api/withdraw/info", async (req, res) => {
     if (user) {
       withdrawals = await dbAll(
         `SELECT id, amount, status, created_at, processed_at, payout_method,
-                payout_target, payout_name, payout_bank, source
+                payout_target, payout_name, payout_bank, source, fee
            FROM withdrawals WHERE user_id=? ORDER BY id DESC LIMIT 10`,
         [user.id]
       );
@@ -2700,6 +2887,7 @@ app.post("/api/withdraw", async (req, res) => {
       return;
     }
     const bank = String(req.body?.bank || "").replace(/[<>]/g, "").trim().slice(0, 80);
+    const fee = Math.floor((amount * info.withdrawFeePercent) / 100);
 
     const created = await withTx(async () => {
       const row = await dbGet("SELECT balance FROM users WHERE id=?", [user.id]);
@@ -2712,9 +2900,9 @@ app.post("/api/withdraw", async (req, res) => {
       const ins = await dbRun(
         `INSERT INTO withdrawals
            (user_id, amount, status, created_at, payout_method, payout_target,
-            payout_name, payout_bank, source)
-         VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, 'site')`,
-        [user.id, amount, nowSec(), method, target, holder, bank]
+            payout_name, payout_bank, source, fee)
+         VALUES (?, ?, 'pending', ?, ?, ?, ?, ?, 'site', ?)`,
+        [user.id, amount, nowSec(), method, target, holder, bank, fee]
       );
       await dbRun(
         "INSERT INTO transactions (user_id, amount, type, description, admin_id, created_at) VALUES (?,?,?,?,NULL,?)",
@@ -2732,6 +2920,9 @@ app.post("/api/withdraw", async (req, res) => {
       ok: true,
       id: created.id,
       amount,
+      fee,
+      feePercent: info.withdrawFeePercent,
+      payoutAmount: amount - fee,
       status: "pending",
       balance: balanceRow ? balanceRow.balance : null,
     });
@@ -3012,7 +3203,7 @@ app.get("/api/admin/withdrawals", async (req, res) => {
       ? req.query.status
       : "pending";
     const rows = await dbAll(
-      `SELECT w.id, w.user_id, w.amount, w.status, w.created_at, w.processed_at,
+      `SELECT w.id, w.user_id, w.amount, w.fee, w.status, w.created_at, w.processed_at,
               w.payout_method, w.payout_target, w.payout_name, w.payout_bank, w.source,
               COALESCE(u.first_name, u.username, CAST(u.id AS TEXT)) AS name
          FROM withdrawals w LEFT JOIN users u ON u.id = w.user_id
@@ -3088,6 +3279,7 @@ app.get("/api/admin/settings", async (req, res) => {
   res.json({
     ...(await donateInfo()),
     ...(await withdrawInfo()),
+    commissionPercent: await getCommissionPercent(),
     mode: await getAppMode(),
   });
 });
@@ -3102,10 +3294,25 @@ app.put("/api/admin/settings", async (req, res) => {
       note: "DONATE_NOTE",
       withdrawNote: "WITHDRAW_NOTE",
       withdrawMin: "WITHDRAW_MIN",
+      withdrawFee: "WITHDRAW_FEE_PERCENT",
+      commissionPercent: "COMMISSION_PERCENT",
     };
     for (const [field, key] of Object.entries(map)) {
       if (typeof req.body?.[field] === "string" || typeof req.body?.[field] === "number") {
-        await setSetting(key, String(req.body[field]).slice(0, 300));
+        let value = req.body[field];
+        if (key === "WITHDRAW_FEE_PERCENT" || key === "COMMISSION_PERCENT") {
+          const percent = Number.parseInt(value, 10);
+          if (!Number.isFinite(percent) || percent < 0 || percent > 100) {
+            res.status(400).json({
+              error: key === "WITHDRAW_FEE_PERCENT"
+                ? "Комиссия за вывод должна быть от 0 до 100%"
+                : "Комиссия с выигрыша должна быть от 0 до 100%",
+            });
+            return;
+          }
+          value = percent;
+        }
+        await setSetting(key, String(value).slice(0, 300));
       }
     }
     if (typeof req.body?.mode === "string") {
@@ -3120,6 +3327,7 @@ app.put("/api/admin/settings", async (req, res) => {
       ok: true,
       ...(await donateInfo()),
       ...(await withdrawInfo()),
+      commissionPercent: await getCommissionPercent(),
       mode: await getAppMode(),
     });
   } catch (err) {

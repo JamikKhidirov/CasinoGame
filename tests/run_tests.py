@@ -424,7 +424,7 @@ async def test_rooms():
     check("дротики: 1 -> 0", room.moves.get(B) == 0)
     check("дротики: игра завершена", room.status == "finished")
 
-    # футбол: гол = 3+, не гол = меньше 3 (выше очко побеждает)
+    # футбол: гол = строго больше 3, сравниваем голы, а не очки
     room, _ = await room_manager.create_room(1, A, "r_alice", "football", 30)
     await room_manager.send_room_message(room)
     await room_manager.join_room(room, B, "r_bob")
@@ -432,6 +432,24 @@ async def test_rooms():
     check("футбол: гол не стирается в 0/1 (считаем очки)", room.moves.get(A) == 4)
     await room_manager.make_move(room, B, 2)
     check("футбол: 4 > 2 — alice победила", room.winner_id == A)
+
+    # оба забили (5 и 4) — ничья по голам, а не победа 5 над 4
+    room, _ = await room_manager.create_room(1, A, "r_alice", "football", 20)
+    await room_manager.send_room_message(room)
+    await room_manager.join_room(room, B, "r_bob")
+    await room_manager.make_move(room, A, 5)
+    await room_manager.make_move(room, B, 4)
+    check("футбол: оба забили — ничья", room.winner_id is None)
+    check("футбол: 3 — ещё мимо", room_manager._goal_score("football", 3) == 0)
+    check("футбол: 4 — гол", room_manager._goal_score("football", 4) == 1)
+
+    # баскетбол: гол = больше 3 (4), 3 — мимо
+    room, _ = await room_manager.create_room(1, A, "r_alice", "basketball", 20)
+    await room_manager.send_room_message(room)
+    await room_manager.join_room(room, B, "r_bob")
+    await room_manager.make_move(room, A, 4)
+    await room_manager.make_move(room, B, 3)
+    check("баскетбол: гол (4) > мимо (3)", room.winner_id == A)
 
     # владелец-менеджер привязан к комнате (фикс «бот не ходит»)
     hroom, _ = await room_manager.create_room(1, A, "r_alice", "dice", 10)
@@ -702,13 +720,8 @@ async def test_db_extra():
     for uid, name in [(2001, "d_daily"), (2002, "d_ref"), (2003, "d_other")]:
         database.ensure_user(uid, name, name)
 
-    # ежедневный бонус
-    bal = database.get_balance(2001)
-    ok, res = database.claim_daily(2001, 500, 24)
-    check("daily: первый раз выдан", ok and res == bal + 500 and database.get_balance(2001) == bal + 500)
-    ok2, rem = database.claim_daily(2001, 500, 24)
-    check("daily: повторно не выдан", not ok2 and rem is not None and 0 < rem <= 86400)
-    check("daily: несуществующий пользователь", database.claim_daily(999999, 500) == (False, None))
+    # ежедневный бонус убран
+    check("daily: функция удалена", not hasattr(database, "claim_daily"))
 
     # реферальная система
     check("referral: запись реферера", database.set_referrer(2002, 2001))
@@ -889,16 +902,8 @@ async def test_start_handlers():
         check("/help fun", "Развлечение" in msg.last_text and "Пополнение" not in msg.last_text)
         database.set_setting("APP_MODE", old_mode)
 
-        # /daily
-        database.ensure_user(2105, "daily_user", "Daily")
-        bal = database.get_balance(2105)
-        msg = TestMessage(2105, text="/daily")
-        await st.cmd_daily(msg, FakeFSM())
-        check("/daily: выдан бонус", "Ежедневный бонус получен" in msg.last_text
-              and database.get_balance(2105) == bal + 500)
-        msg = TestMessage(2105, text="/daily")
-        await st.cmd_daily(msg, FakeFSM())
-        check("/daily: кулдаун", "Бонус уже получен сегодня" in msg.last_text)
+        # /daily убран
+        check("/daily: обработчик удалён", not hasattr(st, "cmd_daily"))
 
         # /ref
         bot.me.username = "JBlackJack_bot"
@@ -1342,6 +1347,12 @@ async def test_withdraw_handlers():
         req = wd._requisites_text("card", "2202200000001111", "Иван", "Сбер")
         check("вывод: реквизиты с банком", "Карта" in req and "Сбер" in req and "Иван" in req)
         check("вывод: реквизиты без банка", "Банк" not in wd._requisites_text("account", "ACC123", "Иван", ""))
+        old_fee = cfg.WITHDRAW_FEE_PERCENT
+        database.set_setting("WITHDRAW_FEE_PERCENT", "7")
+        check("вывод: комиссия применяется из настроек без перезапуска",
+              cfg.get_runtime_int("WITHDRAW_FEE_PERCENT", old_fee) == 7)
+        database.set_setting("WITHDRAW_FEE_PERCENT", "5")
+        check("вывод: комиссия по умолчанию 5%", old_fee == 5)
 
         database.set_setting("APP_MODE", "fun")
         state = FakeFSM()
@@ -1409,7 +1420,10 @@ async def test_withdraw_handlers():
                       and w["payout_method"] == "card"
                       and w["payout_target"] == "2202202045612345"
                       and w["payout_name"] == "Иван Иванов"
+                      and w["fee"] == 50
                       and not w["payout_bank"] for w in new_wd))
+        check("вывод: комиссия 5% удержана",
+              "Комиссия 5%:" in msg.last_text and "К выплате: <b>950</b>" in msg.last_text)
         check("вывод: средства заморожены", database.get_balance(2702) == bal - 1000)
         check("вывод: админ уведомлён",
               any(cid == admin_id and "Новая заявка на вывод" in t for cid, t, _ in bot.messages))

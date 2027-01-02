@@ -111,6 +111,7 @@ MIN_BET = _int("MIN_BET", 1)                        # минимальная с�
 MAX_BET = _int("MAX_BET", 1000000)                  # максимальная ставка
 COMMISSION_PERCENT = _int("COMMISSION_PERCENT", 0)  # комиссия казино в %
 WITHDRAW_MIN = _int("WITHDRAW_MIN", 1000)           # минимальная сумма вывода
+WITHDRAW_FEE_PERCENT = max(0, min(100, _int("WITHDRAW_FEE_PERCENT", 5)))  # комиссия за вывод, % (по умолчанию 5%)
 WITHDRAW_NOTE = os.getenv(
     "WITHDRAW_NOTE",
     "Выплата на карту или банковский счёт после проверки администратором",
@@ -162,6 +163,7 @@ SETTINGS = {
     "POINTS_BUY_RATE": ("Курс 💰→⭐: 100 💰 = N ⭐", POINTS_BUY_RATE),
     "POINTS_SELL_RATE": ("Курс ⭐→💰: 100 ⭐ = N 💰", POINTS_SELL_RATE),
     "WITHDRAW_MIN": ("Мин. вывод 💰", WITHDRAW_MIN),
+    "WITHDRAW_FEE_PERCENT": ("Комиссия за вывод, %", WITHDRAW_FEE_PERCENT),
     "JOIN_TIMEOUT": ("Ожидание соперника, сек", JOIN_TIMEOUT),
     "MOVE_TIMEOUT": ("Ожидание хода, сек", MOVE_TIMEOUT),
     "DICE_ROLL_DELAY": ("Имитация броска, сек", DICE_ROLL_DELAY),
@@ -188,6 +190,28 @@ def load_runtime_settings() -> None:
                     globals()[key] = int(value)
                 except (TypeError, ValueError):
                     pass
+
+
+def get_runtime_int(key: str, default: int | None = None) -> int:
+    """Читает числовую настройку из БД (чтобы изменения из веб-админки
+    сразу применялись в боте без перезапуска)."""
+    fallback = getattr(config_module(), key, 0) if default is None else default
+    try:
+        from database import get_all_settings
+        raw = get_all_settings().get(key)
+        if raw is not None:
+            return int(raw)
+    except Exception:
+        pass
+    try:
+        return int(fallback)
+    except (TypeError, ValueError):
+        return 0
+
+
+def config_module():
+    import sys
+    return sys.modules[__name__]
 
 
 def get_app_mode() -> str:

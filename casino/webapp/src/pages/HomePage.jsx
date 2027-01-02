@@ -4,6 +4,7 @@ import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useApp } from "../context/AppContext.jsx";
 import { api } from "../lib/api.js";
 import {
+  DURAK_MODES,
   GAMES,
   GAME_CATEGORIES,
   STATUS,
@@ -152,6 +153,7 @@ export default function HomePage() {
   const [selectedGame, setSelectedGame] = useState("blackjack");
   const [bet, setBet] = useState(100);
   const [maxPlayers, setMaxPlayers] = useState(2);
+  const [durakMode, setDurakMode] = useState("classic");
   const [rooms, setRooms] = useState([]);
   const [roomsLoading, setRoomsLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -288,6 +290,7 @@ export default function HomePage() {
         gameType: selectedGame,
         bet: Math.max(1, Number(bet) || 100),
         maxPlayers: Math.min(maxAllowedPlayers, Math.max(2, Number(maxPlayers) || 2)),
+        durakMode: selectedGame === "durak" ? durakMode : undefined,
       });
     });
   };
@@ -332,8 +335,9 @@ export default function HomePage() {
             <span className="gradient-text">в реальном времени</span>
           </h1>
           <p className="muted hero-subtitle">
-            {user ? `Вы вошли как ${playerName(user)}` : "Войдите по коду из Telegram, чтобы играть со своим балансом"}{" "}
-            · {fmt(user?.balance)} 💳
+            {user
+              ? `Вы вошли как ${playerName(user)} · 💳 ${fmt(user.balance)}`
+              : "Войдите по коду из Telegram, чтобы играть со своим балансом"}
           </p>
           <div className="hero-chips">
             <span className="hero-chip">🎯 {GAME_ENTRIES.length} игр</span>
@@ -468,7 +472,27 @@ export default function HomePage() {
                   )}
                 </select>
               </label>
+              {selectedGame === "durak" ? (
+                <label className="field">
+                  <span>Режим дурака</span>
+                  <select
+                    className="input"
+                    value={durakMode}
+                    onChange={(event) => setDurakMode(event.target.value)}
+                  >
+                    {Object.entries(DURAK_MODES).map(([key, item]) => (
+                      <option key={key} value={key}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              ) : null}
             </div>
+
+            {selectedGame === "durak" ? (
+              <p className="muted small">{DURAK_MODES[durakMode]?.desc}</p>
+            ) : null}
 
             <div className="preset-row bet-presets">
               {BET_PRESETS.map((value) => (

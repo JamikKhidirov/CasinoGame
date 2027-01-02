@@ -116,7 +116,7 @@ function act(client, action, cardId) {
   client.socket.emit("playerAction", cardId ? { action, cardId } : { action });
 }
 
-async function createRoomMulti(clients, gameType, bet = 100, maxPlayers = 2) {
+async function createRoomMulti(clients, gameType, bet = 100, maxPlayers = 2, options = {}) {
   const [host, ...others] = clients;
   for (const client of clients) client.state = null;
 
@@ -128,6 +128,7 @@ async function createRoomMulti(clients, gameType, bet = 100, maxPlayers = 2) {
     gameType,
     bet,
     maxPlayers,
+    ...options,
   });
   const joined = await hostJoined;
   const roomId = joined.roomId;
@@ -337,6 +338,7 @@ const LUCK_RANGES = {
   basketball: [1, 5],
   bowling: [1, 6],
   slot: [0, 63],
+  wheel: [0, 11],
 };
 
 async function testLuckGames(host, guest) {
@@ -795,6 +797,64 @@ async function testRps(host, guest) {
 }
 
 /* --------------------- Лимиты игроков по играм ---------------------- */
+async function testConnect4(host, guest) {
+  console.log("ЧЕТЫРЕ В РЯД");
+  await createRoom(host, guest, "connect4", 10);
+  await sleep(120);
+  check(host.state?.players.every((p) => p.mark === "X" || p.mark === "O"),
+    "четыре в ряд: игрокам выданы знаки X/O", JSON.stringify(host.state?.players));
+
+  // X бросает в столбец 0, O — в столбец 1. X собирает 4 по вертикали.
+  const moves = [0, 1, 0, 1, 0, 1, 0];
+  for (let i = 0; i < moves.length; i += 1) {
+    const col = moves[i];
+    const state = host.state;
+    if (!state || state.status !== "playing") break;
+    const who = state.currentTurn === host.userId ? host : guest;
+    const before = (state.board || []).filter(Boolean).length;
+    const changed = waitForState(host, (s) =>
+      s.status === "finished" || (s.board || []).filter(Boolean).length > before, 4000
+    ).catch(() => null);
+    who.socket.emit("playerAction", { action: "drop", column: col });
+    await changed;
+    await sleep(60);
+  }
+  const state = host.state;
+  check(state.status === "finished", "четыре в ряд: игра завершилась", String(state.status));
+  check(state.winner?.length === 1 && state.winner[0] === host.userId,
+    "четыре в ряд: вертикаль X победила", JSON.stringify(state.winner));
+  check(state.results?.[host.userId]?.outcome === "win"
+    && state.results?.[host.userId]?.amount === 10,
+    "четыре в ряд: победитель получил банк", JSON.stringify(state.results?.[host.userId]));
+  check(state.results?.[guest.userId]?.outcome === "lose",
+    "четыре в ряд: проигравший отмечен", JSON.stringify(state.results?.[guest.userId]));
+  check(host.errors.length === 0 && guest.errors.length === 0,
+    "четыре в ряд: нет ошибок у клиентов",
+    JSON.stringify([...host.errors, ...guest.errors]));
+}
+
+async function testDurakModes(host, guest) {
+  console.log("РЕЖИМЫ ДУРАКА");
+  await createRoomMulti([host, guest], "durak", 10, 2, { durakMode: "no_trump" });
+  await sleep(120);
+  check(host.state?.durakMode === "no_trump", "дурак: режим без козырей сохранён",
+    String(host.state?.durakMode));
+  check(host.state?.trump === null, "дурак: в режиме без козырей козыря нет",
+    JSON.stringify(host.state?.trump));
+  host.socket.emit("leaveRoom");
+  guest.socket.emit("leaveRoom");
+  await sleep(150);
+
+  await createRoomMulti([host, guest], "durak", 10, 2, { durakMode: "transfer" });
+  await sleep(120);
+  check(host.state?.durakMode === "transfer", "дурак: переводной режим сохранён",
+    String(host.state?.durakMode));
+  check(Boolean(host.state?.trump), "дурак: в переводном режиме козырь есть");
+  host.socket.emit("leaveRoom");
+  guest.socket.emit("leaveRoom");
+  await sleep(150);
+}
+
 async function testMaxPlayers() {
   console.log("ЛИМИТЫ ИГРОКОВ");
   const cap = connectClient("900000005", "Лимит");
@@ -1245,6 +1305,27 @@ async function testRestApi() {
   check(setBusiness.status === 200 && setBusiness.data?.mode === "business",
     "админ возвращает режим «Бизнес»");
 
+  // ---- комиссии из админки ----
+  check(setBusiness.data?.withdrawFeePercent === 5,
+    "комиссия за вывод по умолчанию 5%", String(setBusiness.data?.withdrawFeePercent));
+  const badFee = await httpJson("PUT", "/api/admin/settings", {
+    token: adminToken,
+    body: { withdrawFee: 150 },
+  });
+  check(badFee.status === 400, "комиссия за вывод больше 100% отклонена", String(badFee.status));
+  const setCommission = await httpJson("PUT", "/api/admin/settings", {
+    token: adminToken,
+    body: { commissionPercent: 10, withdrawFee: 5 },
+  });
+  check(setCommission.status === 200 && setCommission.data?.commissionPercent === 10,
+    "админ задаёт комиссию с выигрыша", JSON.stringify(setCommission.data));
+  const resetCommission = await httpJson("PUT", "/api/admin/settings", {
+    token: adminToken,
+    body: { commissionPercent: 0 },
+  });
+  check(resetCommission.status === 200 && resetCommission.data?.commissionPercent === 0,
+    "админ отключает комиссию с выигрыша");
+
   // ---- вывод на карту ----
   const badWithdraw = await httpJson("POST", "/api/withdraw", {
     token,
@@ -1265,16 +1346,21 @@ async function testRestApi() {
   check(withdraw.status === 200 && withdraw.data?.id, "заявка на вывод создаётся",
     JSON.stringify(withdraw.data));
   check(withdraw.data?.balance === 750, "сумма вывода заморожена", String(withdraw.data?.balance));
+  check(withdraw.data?.fee === 50 && withdraw.data?.payoutAmount === 950,
+    "комиссия 5% удержана из вывода", JSON.stringify(withdraw.data));
 
   const wdInfo = await httpJson("GET", "/api/donate/info", { token });
-  check((wdInfo.data?.withdrawals || []).some((row) => row.id === withdraw.data?.id),
-    "вывод виден в кабинете игрока");
+  check(wdInfo.data?.withdrawFeePercent === 5, "кабинет показывает комиссию за вывод");
+  const wdHistory = (wdInfo.data?.withdrawals || []).find((row) => row.id === withdraw.data?.id);
+  check(Boolean(wdHistory) && wdHistory.fee === 50, "вывод с комиссией виден в кабинете игрока",
+    JSON.stringify(wdHistory));
 
   const pendingWd = await httpJson("GET", "/api/admin/withdrawals?status=pending", { token: adminToken });
   const wdRow = (pendingWd.data?.rows || []).find((row) => row.id === withdraw.data?.id);
   check(Boolean(wdRow), "вывод виден в админке");
   check(wdRow?.payout_target === "2202200000001111" && wdRow?.payout_name === "Иван Иванов",
     "админ видит реквизиты вывода", JSON.stringify(wdRow));
+  check(wdRow?.fee === 50, "админка видит комиссию вывода", JSON.stringify(wdRow));
 
   if (wdRow) {
     const resolveWd = await httpJson("POST", `/api/admin/withdrawals/${wdRow.id}/resolve`, {
@@ -1371,6 +1457,8 @@ async function main() {
     await testRoulette(host, guest);
     await testTicTacToe(host, guest);
     await testRps(host, guest);
+    await testConnect4(host, guest);
+    await testDurakModes(host, guest);
     await testMaxPlayers();
     await testBotsSolo(host);
     await testBotNewGame(host);

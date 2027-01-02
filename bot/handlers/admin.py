@@ -186,6 +186,9 @@ async def admin_set_value(msg: Message, state: FSMContext):
             await msg.answer("Введите целое число!")
             return
         value = int(text)
+        if key in ("WITHDRAW_FEE_PERCENT", "COMMISSION_PERCENT") and not (0 <= value <= 100):
+            await msg.answer("Введите процент от 0 до 100 (0 — отключить).")
+            return
     await state.clear()
     set_setting(key, str(value))
     setattr(config, key, value)
@@ -353,10 +356,12 @@ async def admin_withdrawals(cb: CallbackQuery):
                 ]
             ]
         )
+        fee = int(w.get("fee") or 0)
         await cb.message.answer(
             f"💸 <b>Заявка #{w['id']}</b>\n"
             f"Пользователь: {name}\n"
             f"Сумма: <b>{fmt(w['amount'])}</b>\n"
+            f"Комиссия: <b>{fmt(fee)}</b> · К выплате: <b>{fmt(max(0, w['amount'] - fee))}</b>\n"
             f"{_withdraw_details(w)}\n"
             f"Дата: {fmt_ts(w['created_at'])}",
             reply_markup=kb,
